@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -1575,6 +1575,21 @@ TEST_CASE_METHOD(ManySubcommands, "SubcommandNeedsFail", "[subcom]") {
     CHECK(!sub1->remove_needs(sub1));
 }
 
+TEST_CASE_METHOD(ManySubcommands, "SubcommandExcludesFail", "[subcom]") {
+
+    CHECK_THROWS_AS(sub1->excludes(static_cast<CLI::App *>(nullptr)), CLI::OptionNotFound);
+    CHECK_THROWS_AS(sub1->excludes(sub1), CLI::OptionNotFound);
+    // the self-reference error should mention excludes, not needs
+    try {
+        sub1->excludes(sub1);
+        FAIL("expected OptionNotFound");
+    } catch(const CLI::OptionNotFound &e) {
+        std::string msg = e.what();
+        CHECK(msg.find("excludes") != std::string::npos);
+        CHECK(msg.find("needs") == std::string::npos);
+    }
+}
+
 TEST_CASE_METHOD(ManySubcommands, "SubcommandRequired", "[subcom]") {
 
     sub1->required();
@@ -1674,6 +1689,56 @@ TEST_CASE_METHOD(TApp, "UnnamedSub", "[subcom]") {
     const auto *opt3 = appC.get_option("-v");
     CHECK("--value" == opt3->get_name());
     CHECK_THROWS_AS(appC.get_option("--vvvv"), CLI::OptionNotFound);
+}
+
+TEST_CASE_METHOD(TApp, "FallthroughFind", "[subcom]") {
+    double val{0.0};
+    double val2{0.0};
+    auto *gbl = app.add_option("--global", val);
+    auto *sub = app.add_subcommand("sub1", "empty name");
+    sub->fallthrough();
+    sub->add_option("-v,--value", val2);
+
+    auto *opt_fnd = sub->get_option("--global");
+    CHECK(opt_fnd == gbl);
+
+    auto opts = sub->get_options();
+    CHECK(opts.size() == 3);
+
+    sub->fallthrough(false);
+    opts = sub->get_options();
+    CHECK(opts.size() == 2);
+
+    CHECK_THROWS_AS(sub->get_option("--global"), CLI::OptionNotFound);
+}
+
+TEST_CASE_METHOD(TApp, "FallthroughFind2level", "[subcom]") {
+    double val{0.0};
+    double val2{0.0};
+    double val3{0.0};
+    double val4{0.0};
+    auto *gbl = app.add_option("--global", val);
+    auto *sub = app.add_subcommand("sub1", "empty name");
+    sub->fallthrough();
+    sub->add_option("-v,--value", val2);
+    sub->add_option("--other", val4);
+    auto *subsub = sub->add_subcommand("subcc", "sub of sub");
+    subsub->add_option("-v,--value", val3, "subsub value");
+    // this also tests that the value is only listed once
+    subsub->fallthrough();
+    auto *opt_fnd = subsub->get_option("--global");
+    CHECK(opt_fnd == gbl);
+
+    auto opts = subsub->get_options();
+    CHECK(opts.size() == 4);
+    // now check the const version
+    const auto *subsub_const = subsub;
+    auto opts_const = subsub_const->get_options();
+    CHECK(opts_const.size() == 4);
+    // change parent fallthrough and make sure that works
+    sub->fallthrough(false);
+    opts = subsub->get_options();
+    CHECK(opts.size() == 3);
 }
 
 TEST_CASE_METHOD(TApp, "UnnamedSubMix", "[subcom]") {
@@ -1787,6 +1852,40 @@ TEST_CASE_METHOD(TApp, "SubcommandAliasIgnoreCaseUnderscore", "[subcom]") {
     CHECK_THROWS_AS(run(), CLI::ExtrasError);
 
     args = {"sUb_3", "-v", "7"};
+    CHECK_THROWS_AS(run(), CLI::ExtrasError);
+}
+
+// Regression test: ignore_case() + ignore_underscore() together on a subcommand
+// whose name contains an underscore — all spellings should match (GH #1357)
+TEST_CASE_METHOD(TApp, "SubcommandIgnoreCaseAndUnderscoreCombined", "[subcom]") {
+    double val{0.0};
+    auto *sub = app.add_subcommand("my_sub");
+    sub->ignore_case();
+    sub->ignore_underscore();
+    sub->add_option("-v,--value", val);
+
+    // exact name
+    args = {"my_sub", "-v", "1"};
+    run();
+    CHECK(val == 1.0);
+
+    // underscore removed
+    args = {"mysub", "-v", "2"};
+    run();
+    CHECK(val == 2.0);
+
+    // uppercase with underscore
+    args = {"MY_SUB", "-v", "3"};
+    run();
+    CHECK(val == 3.0);
+
+    // mixed case without underscore
+    args = {"MySub", "-v", "4"};
+    run();
+    CHECK(val == 4.0);
+
+    // unrelated name must still fail
+    args = {"other", "-v", "5"};
     CHECK_THROWS_AS(run(), CLI::ExtrasError);
 }
 
@@ -2203,6 +2302,25 @@ TEST_CASE_METHOD(TApp, "DotNotationSubcommand", "[subcom]") {
     CHECK(subs.front()->get_name() == "sub2");
 }
 
+TEST_CASE_METHOD(TApp, "DotNotationSubcommandMax", "[subcom]") {
+    std::string v1, v2, other;
+
+    app.require_subcommand(0, 1);
+    auto *sub1 = app.add_subcommand("sub1");
+    sub1->add_option("--value", v1);
+    sub1->add_option("--other", other);
+    app.add_subcommand("sub2")->add_option("--value", v2);
+
+    // more than one option on the same subcommand is still a single subcommand
+    args = {"--sub1.value=a", "--sub1.other=b"};
+    run();
+    CHECK(v1 == "a");
+    CHECK(other == "b");
+
+    args = {"--sub1.value=a", "--sub2.value=b"};
+    CHECK_THROWS_AS(run(), CLI::ExtrasError);
+}
+
 TEST_CASE_METHOD(TApp, "DotNotationSubcommandSingleChar", "[subcom]") {
     std::string v1, v2, vbase;
 
@@ -2294,6 +2412,97 @@ TEST_CASE_METHOD(TApp, "DotNotationSubcommandRecursive2", "[subcom]") {
     auto extras = app.remaining();
     CHECK(extras.size() == 1);
     CHECK(extras.front() == "sub1.sub2.sub3.bob");
+}
+
+// require_subcommand_max_ must be honored even when subcommand fallthrough is disabled
+TEST_CASE_METHOD(TApp, "RequireSubcommandMaxNoFallthrough", "[subcom]") {
+    app.require_subcommand(0, 1);
+    app.subcommand_fallthrough(false);
+    app.allow_extras();
+    auto *sub1 = app.add_subcommand("sub1");
+    app.add_subcommand("sub2");
+
+    args = {"sub1", "sub2"};
+    run();
+    // only the first subcommand should be parsed, the second is left over as an extra
+    CHECK(app.get_subcommands().size() == 1u);
+    CHECK(1u == sub1->count());
+    CHECK(vs_t({"sub2"}) == app.remaining(true));
+
+    // without allow_extras the extra subcommand is an error
+    CLI::App app2;
+    app2.require_subcommand(0, 1);
+    app2.subcommand_fallthrough(false);
+    app2.add_subcommand("sub1");
+    app2.add_subcommand("sub2");
+    CHECK_THROWS_AS(app2.parse(std::vector<std::string>{"sub2", "sub1"}), CLI::ExtrasError);
+}
+
+// dot notation must work for windows-style options, not just '--' prefixed long options
+TEST_CASE_METHOD(TApp, "DotNotationSubcommandWindowsStyle", "[subcom]") {
+    std::string v1, v2, vbase;
+
+    app.allow_windows_style_options();
+    auto *sub1 = app.add_subcommand("sub1");
+    auto *sub2 = app.add_subcommand("sub2");
+    sub1->add_option("--value", v1);
+    sub2->add_option("--value", v2);
+    app.add_option("--value", vbase);
+
+    // long form still works
+    args = {"--sub1.value=val1"};
+    run();
+    CHECK(v1 == "val1");
+
+    // windows style with attached value
+    args = {"/sub2.value:val2", "/value:base"};
+    run();
+    CHECK(v2 == "val2");
+    CHECK(vbase == "base");
+}
+
+// windows-style single-char (short) option through dot notation
+TEST_CASE_METHOD(TApp, "DotNotationSubcommandWindowsStyleSingleChar", "[subcom]") {
+    std::string v1, vbase;
+
+    app.allow_windows_style_options();
+    auto *sub1 = app.add_subcommand("sub1");
+    sub1->add_option("-v", v1);
+    app.add_option("-b", vbase);
+
+    args = {"/sub1.v:val1", "/b:base"};
+    run();
+    CHECK(v1 == "val1");
+    CHECK(vbase == "base");
+}
+
+// a windows-style dot-notation argument that does not match the subcommand should fall through
+// to the parent (and not throw a HorribleError from a mismatched re-split)
+TEST_CASE_METHOD(TApp, "DotNotationSubcommandWindowsStyleFallthrough", "[subcom]") {
+    app.allow_windows_style_options();
+    app.allow_extras();
+    app.add_subcommand("sub1");
+
+    // sub1 has no such option; the argument should be reported as an extra, not crash
+    args = {"/sub1.nope:7"};
+    CHECK_NOTHROW(run());
+    auto extras = app.remaining();
+    REQUIRE(extras.size() == 1);
+    CHECK(extras.front() == "/sub1.nope:7");
+}
+
+// a failed single-char dot-notation attempt pushes two arguments (value and short option) and must pop
+// both on failure; popping only one left a phantom copy of the value in the argument list
+TEST_CASE_METHOD(TApp, "DotNotationSubcommandShortFallthroughRestore", "[subcom]") {
+    app.allow_extras();
+    app.add_subcommand("sub1");
+
+    // sub1 has no '-v'; the argument must be reported as a single extra, without a phantom "7"
+    args = {"--sub1.v=7"};
+    CHECK_NOTHROW(run());
+    auto extras = app.remaining(true);
+    REQUIRE(extras.size() == 1);
+    CHECK(extras.front() == "--sub1.v=7");
 }
 
 // Reported bug #903 on github

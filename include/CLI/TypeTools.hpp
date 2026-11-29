@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -10,11 +10,17 @@
 
 // [CLI11:public_includes:set]
 #include <algorithm>
-#include <cmath>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -22,6 +28,7 @@
 // [CLI11:public_includes:end]
 
 #include "Encoding.hpp"
+#include "Macros.hpp"
 #include "StringTools.hpp"
 
 namespace CLI {
@@ -332,6 +339,22 @@ template <typename T> struct type_count_base<T, typename std::enable_if<is_mutab
     static constexpr int value{type_count_base<typename T::value_type>::value};
 };
 
+/// Convert a floating-point value to a string, by default with full round-trip precision.
+/// snprintf uses the C locale, the same as strtold in lexical_cast.
+template <typename T, enable_if_t<!std::is_same<T, long double>::value, detail::enabler> = detail::dummy>
+std::string float_to_string(T value, int precision = std::numeric_limits<T>::max_digits10) {
+    std::array<char, 64> buffer{{}};
+    std::snprintf(buffer.data(), buffer.size(), "%.*g", precision, static_cast<double>(value));
+    return buffer.data();
+}
+
+template <typename T, enable_if_t<std::is_same<T, long double>::value, detail::enabler> = detail::dummy>
+std::string float_to_string(T value, int precision = std::numeric_limits<T>::max_digits10) {
+    std::array<char, 64> buffer{{}};
+    std::snprintf(buffer.data(), buffer.size(), "%.*Lg", precision, value);
+    return buffer.data();
+}
+
 /// Convert an object to a string (directly forward if this can become a string)
 template <typename T, enable_if_t<std::is_convertible<T, std::string>::value, detail::enabler> = detail::dummy>
 auto to_string(T &&value) -> decltype(std::forward<T>(value)) {
@@ -346,10 +369,18 @@ std::string to_string(T &&value) {
     return std::string(value);  // NOLINT(google-readability-casting)
 }
 
+template <typename T,
+          enable_if_t<!std::is_convertible<T, std::string>::value && !std::is_constructible<std::string, T>::value &&
+                          is_ostreamable<T>::value && std::is_floating_point<typename std::decay<T>::type>::value,
+                      detail::enabler> = detail::dummy>
+std::string to_string(T &&value) {
+    return float_to_string(value);
+}
+
 /// Convert an object to a string (streaming must be supported for that type)
 template <typename T,
           enable_if_t<!std::is_convertible<T, std::string>::value && !std::is_constructible<std::string, T>::value &&
-                          is_ostreamable<T>::value,
+                          is_ostreamable<T>::value && !std::is_floating_point<typename std::decay<T>::type>::value,
                       detail::enabler> = detail::dummy>
 std::string to_string(T &&value) {
     std::stringstream stream;
@@ -396,9 +427,8 @@ inline std::string to_string(T &&variable) {
         return {"{}"};
     }
     std::vector<std::string> defaults;
-    while(cval != end) {
+    for(; cval != end; ++cval) {
         defaults.emplace_back(CLI::detail::to_string(*cval));
-        ++cval;
     }
     return {"[" + detail::join(defaults) + "]"};
 }
@@ -465,11 +495,18 @@ template <typename T1,
 std::string checked_to_string(T &&) {
     return std::string{};
 }
-/// get a string as a convertible value for arithmetic types
-template <typename T, enable_if_t<std::is_arithmetic<T>::value, detail::enabler> = detail::dummy>
+/// get a string as a convertible value for integral types
+template <typename T, enable_if_t<std::is_integral<T>::value, detail::enabler> = detail::dummy>
 std::string value_string(const T &value) {
     return std::to_string(value);
 }
+
+/// get a string as a convertible value for floating-point types
+template <typename T, enable_if_t<std::is_floating_point<T>::value, detail::enabler> = detail::dummy>
+std::string value_string(const T &value) {
+    return float_to_string(value);
+}
+
 /// get a string as a convertible value for enumerations
 template <typename T, enable_if_t<std::is_enum<T>::value, detail::enabler> = detail::dummy>
 std::string value_string(const T &value) {
@@ -944,7 +981,14 @@ inline std::string type_name() {
 /// Convert to an unsigned integral
 template <typename T, enable_if_t<std::is_unsigned<T>::value, detail::enabler> = detail::dummy>
 bool integral_conversion(const std::string &input, T &output) noexcept {
-    if(input.empty() || input.front() == '-') {
+    if(input.empty()) {
+        return false;
+    }
+    // a + may come before the 0o and 0b prefixes, the same as for 0x
+    const std::size_t sign_size = (input[0] == '+') ? 1U : 0U;
+    // strtoull skips leading whitespace and silently wraps a negative value
+    auto first_non_ws = input.find_first_not_of(" \t\n\v\f\r");
+    if(first_non_ws != std::string::npos && input[first_non_ws] == '-') {
         return false;
     }
     char *val{nullptr};
@@ -975,31 +1019,40 @@ bool integral_conversion(const std::string &input, T &output) noexcept {
         return integral_conversion(nstring, output);
     }
 
-    if(std::isspace(static_cast<unsigned char>(input.back()))) {
+    if(std::isspace(static_cast<unsigned char>(input.front())) ||
+       std::isspace(static_cast<unsigned char>(input.back()))) {
         return integral_conversion(trim_copy(input), output);
     }
-    if(input.compare(0, 2, "0o") == 0 || input.compare(0, 2, "0O") == 0) {
+    if(input.compare(sign_size, 2, "0o") == 0 || input.compare(sign_size, 2, "0O") == 0) {
+        if(!std::isdigit(static_cast<unsigned char>(input[sign_size + 2]))) {
+            return false;
+        }
         val = nullptr;
         errno = 0;
-        output_ll = std::strtoull(input.c_str() + 2, &val, 8);
+        output_ll = std::strtoull(input.c_str() + sign_size + 2, &val, 8);
         if(errno == ERANGE) {
             return false;
         }
         output = static_cast<T>(output_ll);
-        return (val == (input.c_str() + input.size()) && static_cast<std::uint64_t>(output) == output_ll);
+        return (val != input.c_str() + sign_size + 2 && val == (input.c_str() + input.size()) &&
+                static_cast<std::uint64_t>(output) == output_ll);
     }
-    if(input.compare(0, 2, "0b") == 0 || input.compare(0, 2, "0B") == 0) {
+    if(input.compare(sign_size, 2, "0b") == 0 || input.compare(sign_size, 2, "0B") == 0) {
+        if(!std::isdigit(static_cast<unsigned char>(input[sign_size + 2]))) {
+            return false;
+        }
         // LCOV_EXCL_START
         // In some new compilers including the coverage testing one binary strings are handled properly in strtoull
         // automatically so this coverage is missing but is well tested in other compilers
         val = nullptr;
         errno = 0;
-        output_ll = std::strtoull(input.c_str() + 2, &val, 2);
+        output_ll = std::strtoull(input.c_str() + sign_size + 2, &val, 2);
         if(errno == ERANGE) {
             return false;
         }
         output = static_cast<T>(output_ll);
-        return (val == (input.c_str() + input.size()) && static_cast<std::uint64_t>(output) == output_ll);
+        return (val != input.c_str() + sign_size + 2 && val == (input.c_str() + input.size()) &&
+                static_cast<std::uint64_t>(output) == output_ll);
         // LCOV_EXCL_STOP
     }
     return false;
@@ -1037,83 +1090,51 @@ bool integral_conversion(const std::string &input, T &output) noexcept {
             }
         }
     }
-    if(std::isspace(static_cast<unsigned char>(input.back()))) {
+    if(std::isspace(static_cast<unsigned char>(input.front())) ||
+       std::isspace(static_cast<unsigned char>(input.back()))) {
         return integral_conversion(trim_copy(input), output);
     }
-    if(input.compare(0, 2, "0o") == 0 || input.compare(0, 2, "0O") == 0) {
+    // a sign may come before the 0o and 0b prefixes, the same as for 0x
+    const std::size_t sign_size = (input[0] == '-' || input[0] == '+') ? 1U : 0U;
+    if(input.compare(sign_size, 2, "0o") == 0 || input.compare(sign_size, 2, "0O") == 0) {
+        if(!std::isdigit(static_cast<unsigned char>(input[sign_size + 2]))) {
+            return false;
+        }
+        const std::string digits = input.substr(0, sign_size) + input.substr(sign_size + 2);
         val = nullptr;
         errno = 0;
-        output_ll = std::strtoll(input.c_str() + 2, &val, 8);
+        output_ll = std::strtoll(digits.c_str(), &val, 8);
         if(errno == ERANGE) {
             return false;
         }
         output = static_cast<T>(output_ll);
-        return (val == (input.c_str() + input.size()) && static_cast<std::int64_t>(output) == output_ll);
+        return (val != digits.c_str() && val == (digits.c_str() + digits.size()) &&
+                static_cast<std::int64_t>(output) == output_ll);
     }
-    if(input.compare(0, 2, "0b") == 0 || input.compare(0, 2, "0B") == 0) {
+    if(input.compare(sign_size, 2, "0b") == 0 || input.compare(sign_size, 2, "0B") == 0) {
         // LCOV_EXCL_START
         // In some new compilers including the coverage testing one binary strings are handled properly in strtoll
         // automatically so this coverage is missing but is well tested in other compilers
+        if(!std::isdigit(static_cast<unsigned char>(input[sign_size + 2]))) {
+            return false;
+        }
+        const std::string digits = input.substr(0, sign_size) + input.substr(sign_size + 2);
         val = nullptr;
         errno = 0;
-        output_ll = std::strtoll(input.c_str() + 2, &val, 2);
+        output_ll = std::strtoll(digits.c_str(), &val, 2);
         if(errno == ERANGE) {
             return false;
         }
         output = static_cast<T>(output_ll);
-        return (val == (input.c_str() + input.size()) && static_cast<std::int64_t>(output) == output_ll);
+        return (val != digits.c_str() && val == (digits.c_str() + digits.size()) &&
+                static_cast<std::int64_t>(output) == output_ll);
         // LCOV_EXCL_STOP
     }
     return false;
 }
 
 /// Convert a flag into an integer value  typically binary flags sets errno to nonzero if conversion failed
-inline std::int64_t to_flag_value(std::string val) noexcept {
-    static const std::string trueString("true");
-    static const std::string falseString("false");
-    if(val == trueString) {
-        return 1;
-    }
-    if(val == falseString) {
-        return -1;
-    }
-    val = detail::to_lower(val);
-    std::int64_t ret = 0;
-    if(val.size() == 1) {
-        if(val[0] >= '1' && val[0] <= '9') {
-            return (static_cast<std::int64_t>(val[0]) - '0');
-        }
-        switch(val[0]) {
-        case '0':
-        case 'f':
-        case 'n':
-        case '-':
-            ret = -1;
-            break;
-        case 't':
-        case 'y':
-        case '+':
-            ret = 1;
-            break;
-        default:
-            errno = EINVAL;
-            return -1;
-        }
-        return ret;
-    }
-    if(val == trueString || val == "on" || val == "yes" || val == "enable") {
-        ret = 1;
-    } else if(val == falseString || val == "off" || val == "no" || val == "disable") {
-        ret = -1;
-    } else {
-        char *loc_ptr{nullptr};
-        ret = std::strtoll(val.c_str(), &loc_ptr, 0);
-        if(loc_ptr != (val.c_str() + val.size()) && errno == 0) {
-            errno = EINVAL;
-        }
-    }
-    return ret;
-}
+CLI11_INLINE std::int64_t to_flag_value(std::string val) noexcept;
 
 /// Integer conversion
 template <typename T,
@@ -1167,6 +1188,11 @@ bool lexical_cast(const std::string &input, T &output) {
     }
     char *val = nullptr;
     auto output_ld = std::strtold(input.c_str(), &val);
+    // strtold performs no conversion (and leaves val == start) for inputs like whitespace-only strings;
+    // treat that as a failure rather than reporting a successful conversion to 0
+    if(val == input.c_str()) {
+        return false;
+    }
     output = static_cast<T>(output_ld);
     if(val == (input.c_str() + input.size())) {
         return true;
@@ -1196,18 +1222,23 @@ bool lexical_cast(const std::string &input, T &output) {
 template <typename T,
           enable_if_t<classify_object<T>::value == object_category::complex_number, detail::enabler> = detail::dummy>
 bool lexical_cast(const std::string &input, T &output) {
+    if(input.empty()) {
+        return false;
+    }
     using XC = typename wrapped_type<T, double>::type;
     XC x{0.0}, y{0.0};
     auto str1 = input;
     bool worked = false;
+    // a sign may belong to an exponent, so split at the last sign where both parts convert
     auto nloc = str1.find_last_of("+-");
-    if(nloc != std::string::npos && nloc > 0) {
-        worked = lexical_cast(str1.substr(0, nloc), x);
-        str1 = str1.substr(nloc);
-        if(str1.back() == 'i' || str1.back() == 'j')
-            str1.pop_back();
-        worked = worked && lexical_cast(str1, y);
-    } else {
+    while(!worked && nloc != std::string::npos && nloc > 0) {
+        auto str2 = str1.substr(nloc);
+        if(str2.back() == 'i' || str2.back() == 'j')
+            str2.pop_back();
+        worked = lexical_cast(str1.substr(0, nloc), x) && lexical_cast(str2, y);
+        nloc = str1.find_last_of("+-", nloc - 1);
+    }
+    if(!worked) {
         if(str1.back() == 'i' || str1.back() == 'j') {
             str1.pop_back();
             worked = lexical_cast(str1, y);
@@ -1395,13 +1426,31 @@ bool lexical_cast(const std::string & /*input*/, T & /*output*/) {
 /// Strings can be empty so we need to do a little different
 template <typename AssignTo,
           typename ConvertTo,
-          enable_if_t<std::is_same<AssignTo, ConvertTo>::value &&
+          enable_if_t<std::is_same<AssignTo, ConvertTo>::value && !is_wrapper<AssignTo>::value &&
                           (classify_object<AssignTo>::value == object_category::string_assignable ||
                            classify_object<AssignTo>::value == object_category::string_constructible ||
                            classify_object<AssignTo>::value == object_category::wstring_assignable ||
                            classify_object<AssignTo>::value == object_category::wstring_constructible),
                       detail::enabler> = detail::dummy>
 bool lexical_assign(const std::string &input, AssignTo &output) {
+    return lexical_cast(input, output);
+}
+
+/// Assign a value through lexical cast operations
+/// Strings can be empty so we need to do a little different but also need to support wrappers
+template <typename AssignTo,
+          typename ConvertTo,
+          enable_if_t<std::is_same<AssignTo, ConvertTo>::value && is_wrapper<AssignTo>::value &&
+                          (classify_object<AssignTo>::value == object_category::string_assignable ||
+                           classify_object<AssignTo>::value == object_category::string_constructible ||
+                           classify_object<AssignTo>::value == object_category::wstring_assignable ||
+                           classify_object<AssignTo>::value == object_category::wstring_constructible),
+                      detail::enabler> = detail::dummy>
+bool lexical_assign(const std::string &input, AssignTo &output) {
+    if(input.empty()) {
+        output = AssignTo{};
+        return true;
+    }
     return lexical_cast(input, output);
 }
 
@@ -1457,10 +1506,16 @@ bool lexical_assign(const std::string &input, AssignTo &output) {
 /* on some older clang compilers */
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__) && (__GNUC__ == 8)
+/* gcc 8 warns on intentional assignments such as std::atomic<unsigned long> = int */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-conversion"
 #endif
         output = val;
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__) && (__GNUC__ == 8)
+#pragma GCC diagnostic pop
 #endif
         return true;
     }
@@ -1503,7 +1558,7 @@ template <typename AssignTo,
           enable_if_t<classify_object<ConvertTo>::value <= object_category::other &&
                           classify_object<AssignTo>::value <= object_category::wrapper_value,
                       detail::enabler> = detail::dummy>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
     return lexical_assign<AssignTo, ConvertTo>(strings[0], output);
 }
 
@@ -1514,7 +1569,7 @@ template <typename AssignTo,
           enable_if_t<(type_count<AssignTo>::value <= 2) && expected_count<AssignTo>::value == 1 &&
                           is_tuple_like<ConvertTo>::value && type_count_base<ConvertTo>::value == 2,
                       detail::enabler> = detail::dummy>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
     // the remove const is to handle pair types coming from a container
     using FirstType = typename std::remove_const<typename std::tuple_element<0, ConvertTo>::type>::type;
     using SecondType = typename std::tuple_element<1, ConvertTo>::type;
@@ -1534,7 +1589,7 @@ template <class AssignTo,
           enable_if_t<is_mutable_container<AssignTo>::value && is_mutable_container<ConvertTo>::value &&
                           type_count<ConvertTo>::value == 1,
                       detail::enabler> = detail::dummy>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
     output.erase(output.begin(), output.end());
     if(strings.empty()) {
         return true;
@@ -1586,7 +1641,7 @@ template <class AssignTo,
           enable_if_t<is_mutable_container<AssignTo>::value && (expected_count<ConvertTo>::value == 1) &&
                           (type_count<ConvertTo>::value == 1),
                       detail::enabler> = detail::dummy>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
     bool retval = true;
     output.clear();
     output.reserve(strings.size());
@@ -1635,7 +1690,7 @@ template <typename AssignTo,
                           classify_object<ConvertTo>::value != object_category::wrapper_value &&
                           (is_mutable_container<ConvertTo>::value || type_count<ConvertTo>::value > 2),
                       detail::enabler> = detail::dummy>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
 
     if(strings.size() > 1 || (!strings.empty() && !(strings.front().empty()))) {
         ConvertTo val;
@@ -1726,11 +1781,14 @@ bool lexical_conversion(std::vector<std::string> strings, AssignTo &output) {
     output.clear();
     while(!strings.empty()) {
 
-        typename std::remove_const<typename std::tuple_element<0, typename ConvertTo::value_type>::type>::type v1;
-        typename std::tuple_element<1, typename ConvertTo::value_type>::type v2;
+        typename std::remove_const<typename std::tuple_element<0, typename ConvertTo::value_type>::type>::type v1{};
+        typename std::tuple_element<1, typename ConvertTo::value_type>::type v2{};
         bool retval = tuple_type_conversion<decltype(v1), decltype(v1)>(strings, v1);
         if(!strings.empty()) {
             retval = retval && tuple_type_conversion<decltype(v2), decltype(v2)>(strings, v2);
+        } else {
+            // an odd number of elements means the second value is missing; never insert a default-constructed v2
+            retval = false;
         }
         if(retval) {
             output.insert(output.end(), typename AssignTo::value_type{v1, v2});
@@ -1748,7 +1806,7 @@ template <class AssignTo,
                           (type_count_base<ConvertTo>::value != type_count<ConvertTo>::value ||
                            type_count<ConvertTo>::value > 2),
                       detail::enabler>>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
     static_assert(
         !is_tuple_like<ConvertTo>::value || type_count_base<AssignTo>::value == type_count_base<ConvertTo>::value,
         "if the conversion type is defined as a tuple it must be the same size as the type you are converting to");
@@ -1763,7 +1821,7 @@ template <class AssignTo,
                           ((type_count<ConvertTo>::value > 2) ||
                            (type_count<ConvertTo>::value > type_count_base<ConvertTo>::value)),
                       detail::enabler>>
-bool lexical_conversion(const std::vector<std ::string> &strings, AssignTo &output) {
+bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &output) {
     bool retval = true;
     output.clear();
     std::vector<std::string> temp;
@@ -1833,37 +1891,12 @@ bool lexical_conversion(const std::vector<std::string> &strings, AssignTo &outpu
 }
 
 /// Sum a vector of strings
-inline std::string sum_string_vector(const std::vector<std::string> &values) {
-    double val{0.0};
-    bool fail{false};
-    std::string output;
-    for(const auto &arg : values) {
-        double tv{0.0};
-        auto comp = lexical_cast(arg, tv);
-        if(!comp) {
-            errno = 0;
-            auto fv = detail::to_flag_value(arg);
-            fail = (errno != 0);
-            if(fail) {
-                break;
-            }
-            tv = static_cast<double>(fv);
-        }
-        val += tv;
-    }
-    if(fail) {
-        for(const auto &arg : values) {
-            output.append(arg);
-        }
-    } else {
-        std::ostringstream out;
-        out.precision(16);
-        out << val;
-        output = out.str();
-    }
-    return output;
-}
+CLI11_INLINE std::string sum_string_vector(const std::vector<std::string> &values);
 
 }  // namespace detail
 // [CLI11:type_tools_hpp:end]
 }  // namespace CLI
+
+#ifndef CLI11_COMPILE
+#include "impl/TypeTools_inl.hpp"  // IWYU pragma: export
+#endif

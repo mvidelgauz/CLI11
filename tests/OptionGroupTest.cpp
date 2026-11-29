@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -836,4 +836,67 @@ TEST_CASE_METHOD(ManyGroupsPreTrigger, "PreTriggerTestsSubcommand", "[optiongrou
     CHECK(3u == trigger2);
     CHECK(1u == trigger3);
     // go until the sub1 command is given
+}
+
+TEST_CASE_METHOD(ManyGroups, "OptionFind", "[optiongroup]") {
+    auto *opt_main = app.add_option("--base");
+    g1->fallthrough();
+    auto *opt_name = g1->get_option("--base");
+    CHECK(opt_name == opt_main);
+    CHECK_THROWS_AS(g1->get_option("--notfound"), CLI::OptionNotFound);
+    auto const *g1_const = g1;
+    const auto *opt_name_const = g1_const->get_option("--base");
+    CHECK(opt_name_const == opt_main);
+    CHECK_THROWS_AS(g1_const->get_option("--notfound"), CLI::OptionNotFound);
+}
+
+// from https://github.com/CLIUtils/CLI11/issues/1355
+TEST_CASE_METHOD(TApp, "SubgroupHelpIndentation", "[optiongroup]") {
+    auto *group = app.add_option_group("group", "common group");
+
+    group->add_option_group("subgroup 1", "subgroup 1 description");
+    group->add_option_group("subgroup 2", "subgroup 2 description");
+    group->add_option_group("subgroup 3", "subgroup 3 description");
+
+    const std::string help = app.help();
+
+    CHECK_THAT(help, Contains("[Option Group: group]\n  common group"));
+    CHECK_THAT(help, Contains("  [Option Group: subgroup 1]\n    subgroup 1 description"));
+    CHECK_THAT(help, Contains("  [Option Group: subgroup 2]\n    subgroup 2 description"));
+    CHECK_THAT(help, Contains("  [Option Group: subgroup 3]\n    subgroup 3 description"));
+}
+
+// from https://github.com/CLIUtils/CLI11/issues/1355
+TEST_CASE_METHOD(TApp, "SubgroupHelpIndentationWithOption", "[optiongroup]") {
+    auto *group = app.add_option_group("group", "common group");
+
+    auto *subgroup1 = group->add_option_group("subgroup 1", "subgroup 1 description");
+    subgroup1->add_option("-a", "option a");
+    group->add_option_group("subgroup 2", "subgroup 2 description");
+    group->add_option_group("subgroup 3", "subgroup 3 description");
+
+    const std::string help = app.help();
+
+    CHECK_THAT(help, Contains("  [Option Group: subgroup 1]\n    subgroup 1 description"));
+    CHECK_THAT(help, Contains("    OPTIONS:\n      -a"));
+    CHECK_THAT(help, Contains("  [Option Group: subgroup 2]\n    subgroup 2 description"));
+    CHECK_THAT(help, Contains("  [Option Group: subgroup 3]\n    subgroup 3 description"));
+}
+
+// from https://github.com/CLIUtils/CLI11/issues/1315
+TEST_CASE_METHOD(TApp, "SubcommandOptionGroupWithFallthrough", "[optiongroup]") {
+    // code from https://github.com/The0Dev
+    bool flag{false};
+    std::string str;
+    app.add_flag("--flag,!--no-flag", flag, "Enable a flag");
+
+    // Disabling this prevents the issue:
+    app.fallthrough(true);
+
+    auto *sub = app.add_subcommand("sub", "Execute a subcommand");
+
+    auto *group = sub->add_option_group("GROUP");
+
+    // possible failure
+    CHECK_NOTHROW(group->add_option("-p,--path", str, "An option"));
 }

@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -26,8 +26,8 @@ using Catch::Matchers::WithinRel;     // NOLINT(google-global-names-in-headers)
 inline auto Contains(const std::string &x) { return Catch::Matchers::ContainsSubstring(x); }
 
 #else
-
 #include <catch2/catch.hpp>
+#include <new>
 
 using Catch::Equals;              // NOLINT(google-global-names-in-headers)
 using Catch::WithinRel;           // NOLINT(google-global-names-in-headers)

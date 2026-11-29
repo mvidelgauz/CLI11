@@ -1,11 +1,11 @@
-# Accepting configure files
+# Accepting configure files {#book-config}
 
 ## Reading a configure file
 
 You can tell your app to allow configure files with `set_config("--config")`.
-There are arguments: the first is the option name. If empty, it will clear the
-config flag. The second item is the default file name. If that is specified, the
-config will try to read that file. The third item is the help string, with a
+There are four arguments: the first is the option name. If empty, it will clear
+the config flag. The second item is the default file name. If that is specified,
+the config will try to read that file. The third item is the help string, with a
 reasonable default, and the final argument is a boolean (default: false) that
 indicates that the configuration file is required and an error will be thrown if
 the file is not found and this is set to true. The option pointer returned by
@@ -132,7 +132,7 @@ vector = [1,2,3]
 
 # Section map to subcommands
 [subcommand]
-in_subcommand = Wow
+in_subcommand = "Wow"
 [subcommand.sub]
 subcommand = true # could also be give as sub.subcommand=true
 ```
@@ -308,10 +308,48 @@ be specified by separate `--config` arguments.
 
 ## Writing out a configure file
 
-To print a configuration file from the passed arguments, use
-`.config_to_str(default_also=false, write_description=false)`, where
-`default_also` will also show any defaulted arguments, and `write_description`
-will include option descriptions and the App description
+To print a configuration file from the passed arguments, use one of the
+following overloads:
+
+- `.config_to_str()`: Print active values only.
+- `.config_to_str(bool default_also, bool write_description = false)`: Print
+  active values, or include defaulted arguments if `default_also` is `true`.
+  This overload will likely be deprecated in a future release in favor of the
+  `CLI::ConfigOutputMode` overload.
+- `.config_to_str(CLI::ConfigOutputMode, bool write_description = false)`: 🆕
+  Specify how configuration output should be generated.
+  - `CLI::ConfigOutputMode::Active`: print active values only. Same as
+    `.config_to_str()`.
+  - `CLI::ConfigOutputMode::AllDefaults`: include defaulted arguments for the
+    app and all subcommands. Same as `.config_to_str(true, ...)`.
+  - `CLI::ConfigOutputMode::ActiveSubcommandDefaults`: include defaulted
+    arguments for the app and active subcommands, while omitting defaults from
+    inactive subcommands.
+
+The `write_description` argument will include option descriptions and the App
+description.
+
+Subcommands are written in one of two forms. A subcommand set to
+`configurable()` gets its own section, such as `[sub]`, if the subcommand was
+passed on the command line or the mode is `CLI::ConfigOutputMode::AllDefaults`.
+In all other conditions, the options of the subcommand are written with dotted
+names, such as `sub.value=1`. Nested subcommands use the parent names as a
+prefix, such as `[sub.subsub]` or `sub.subsub.value=1`.
+
+```cpp
+ CLI::App app;
+ int a{1}, b{1};
+ app.add_subcommand("plain")->add_option("--value", a)->capture_default_str();
+ app.add_subcommand("configurable")->configurable()
+    ->add_option("--value", b)->capture_default_str();
+ std::cout<<app.config_to_str(CLI::ConfigOutputMode::AllDefaults);
+```
+
+```toml
+plain.value=1
+[configurable]
+value=1
+```
 
 ```cpp
  CLI::App app;
@@ -330,6 +368,14 @@ for just a subcommand, the config formatter can be obtained directly.
   //std::string to_config(const App *app, bool default_also, bool write_description, std::string prefix)
   fmtr->to_config(&app,true,true,"sub.");
   //prefix can be used to set a prefix before each argument,  like "sub."
+```
+
+The formatter also has an overload taking `CLI::ConfigOutputMode`:
+
+```cpp
+  auto fmtr=app.get_config_formatter();
+  //std::string to_config(const App *app, CLI::ConfigOutputMode mode, bool write_description, std::string prefix)
+  fmtr->to_config(&app,CLI::ConfigOutputMode::ActiveSubcommandDefaults,true,"sub.");
 ```
 
 ### Customization of configure file output
@@ -364,7 +410,7 @@ bool commentDefaultsBool = false;
 /// specify the config reader should collapse repeated field names to a single vector
 bool allowMultipleDuplicateFields{false};
 /// Specify the configuration index to use for arrayed sections
-uint16_t configIndex{-1};
+int16_t configIndex{-1};
 /// Specify the configuration section that should be used
 std::string configSection;
 ```
@@ -391,7 +437,7 @@ These can be modified via setter functions
   parent layers from options
 - `ConfigBase *section(const std::string &sectionName)` : specify the section
   name to use to get the option values, only this section will be processed
-- `ConfigBase *index(uint16_t sectionIndex)` : specify an index section to use
+- `ConfigBase *index(int16_t sectionIndex)` : specify an index section to use
   for processing if multiple TOML sections of the same name are present
   `[[section]]`
 
@@ -412,7 +458,7 @@ app.config_formatter(std::make_shared<CLI::ConfigINI>());
 
 which makes use of a predefined modification of the ConfigBase class which TOML
 also uses. If a custom formatter is used that is not inheriting from the from
-ConfigBase class `get_config_formatter_base() will return a nullptr if RTTI is
+ConfigBase class `get_config_formatter_base()` will return a nullptr if RTTI is
 on (usually the default), or garbage if RTTI is off, so some care must be
 exercised in its use with custom configurations.
 

@@ -1,4 +1,4 @@
-# Options
+# Options {#book-options}
 
 ## Simple options
 
@@ -26,18 +26,18 @@ app.add_option("-i", int_option, "Optional description")->capture_default_str();
 You can use any C++ int-like type, not just `int`. CLI11 understands the
 following categories of types:
 
-| Type           | CLI11                                                                                                                                                                                                                                                                    |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| number like    | Integers, floats, bools, or any type that can be constructed from an integer or floating point number. Accepts common numerical strings like `0xFF` as well as octal[\0755, or \o755], decimal, and binary(0b011111100), supports value separators including `_` and `'` |
-| string-like    | std::string, or anything that can be constructed from or assigned a std::string                                                                                                                                                                                          |
-| char           | For a single char, single string values are accepted, otherwise longer strings are treated as integral values and a conversion is attempted                                                                                                                              |
-| complex-number | std::complex or any type which has a real(), and imag() operations available, will allow 1 or 2 string definitions like "1+2j" or two arguments "1","2"                                                                                                                  |
-| enumeration    | any enum or enum class type is supported through conversion from the underlying type(typically int, though it can be specified otherwise)                                                                                                                                |
-| container-like | a container(like vector) of any available types including other containers                                                                                                                                                                                               |
-| wrapper        | any other object with a `value_type` static definition where the type specified by `value_type` is one of the type in this list, including `std::atomic<>`                                                                                                               |
-| tuple          | a tuple, pair, or array, or other type with a tuple size and tuple_type operations defined and the members being a type contained in this list                                                                                                                           |
-| function       | A function that takes an array of strings and returns a string that describes the conversion failure or empty for success. May be the empty function. (`{}`)                                                                                                             |
-| streamable     | any other type with a `<<` operator will also work                                                                                                                                                                                                                       |
+| Type           | CLI11                                                                                                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| number like    | Integers, floats, bools, or any type that can be constructed from an integer or floating point number. Accepts common numerical strings like `0xFF` as well as octal (`0755` or `0o755`), decimal, and binary(0b011111100), supports value separators including `_` and `'` |
+| string-like    | std::string, or anything that can be constructed from or assigned a std::string                                                                                                                                                                                             |
+| char           | For a single char, single string values are accepted, otherwise longer strings are treated as integral values and a conversion is attempted                                                                                                                                 |
+| complex-number | std::complex or any type which has a real(), and imag() operations available, will allow 1 or 2 string definitions like "1+2j" or two arguments "1","2"                                                                                                                     |
+| enumeration    | any enum or enum class type is supported through conversion from the underlying type(typically int, though it can be specified otherwise)                                                                                                                                   |
+| container-like | a container(like vector) of any available types including other containers                                                                                                                                                                                                  |
+| wrapper        | any other object with a `value_type` static definition where the type specified by `value_type` is one of the type in this list, including `std::atomic<>`                                                                                                                  |
+| tuple          | a tuple, pair, or array, or other type with a tuple size and tuple_type operations defined and the members being a type contained in this list                                                                                                                              |
+| function       | A function that takes an array of strings and returns a string that describes the conversion failure or empty for success. May be the empty function. (`{}`)                                                                                                                |
+| streamable     | any other type with a `<<` operator will also work                                                                                                                                                                                                                          |
 
 By default, CLI11 will assume that an option is optional, and one value is
 expected if you do not use a vector. You can change this on a specific option
@@ -56,8 +56,8 @@ When you give an option on the command line without a name, that is a positional
 option. Positional options are accepted in the same order they are defined. So,
 for example:
 
-```term
-gitbook:examples $ ./a.out one --two three four
+```text
+./a.out one --two three four
 ```
 
 The string `one` would have to be the first positional option. If `--two` is a
@@ -106,7 +106,7 @@ command line.
 
 A definition of a container for purposes of CLI11 is a type with a `end()`,
 `insert(...)`, `clear()` and `value_type` definitions. This includes `vector`,
-`set`, `deque`, `list`, `forward_iist`, `map`, `unordered_map` and a few others
+`set`, `deque`, `list`, `forward_list`, `map`, `unordered_map` and a few others
 from the standard library, and many other containers from the boost library.
 
 ### Empty containers
@@ -162,7 +162,7 @@ the defaults. To insert of a separator from the command line add a `%%` where
 the separation should occur.
 
 ```bash
-cmd --vec_of_vec 1 2 3 4 %% 1 2
+cmd --vec 1 2 3 4 %% 1 2
 ```
 
 would then result in a container of size 2 with the first element containing 4
@@ -219,17 +219,17 @@ that to add option modifiers. A full listing of the option modifiers:
 | `->description(string)`                                 | Set/change the description                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `->ignore_case()`                                       | Ignore the case on the command line (also works on subcommands, does not affect arguments).                                                                                                                                                                                                                                                                                                                                                               |
 | `->ignore_underscore()`                                 | Ignore any underscores on the command line (also works on subcommands, does not affect arguments).                                                                                                                                                                                                                                                                                                                                                        |
-| `->allow_extra_args()`                                  | Allow extra argument values to be included when an option is passed. Enabled by default for vector options.                                                                                                                                                                                                                                                                                                                                               |
+| `->allow_extra_args()`                                  | Allow extra argument values to be included when an option is passed. Enabled by default for vector options. Use `->allow_extra_args(false)` to take only the argument values the type requires, which keeps the arguments that follow available for positionals.                                                                                                                                                                                          |
 | `->disable_flag_override()`                             | specify that flag options cannot be overridden on the command line use `=<newval>`                                                                                                                                                                                                                                                                                                                                                                        |
-| `->delimiter('<CH>')`                                   | specify a character that can be used to separate elements in a command line argument, default is <none>, common values are ',', and ';'                                                                                                                                                                                                                                                                                                                   |
+| `->delimiter('<CH>')`                                   | specify a character that can be used to separate elements in a command line argument, default is `<none>`, common values are ',', and ';'. A delimiter does not limit the option to a single argument; combine it with `->allow_extra_args(false)` for that.                                                                                                                                                                                              |
 | `->multi_option_policy( CLI::MultiOptionPolicy::Throw)` | Sets the policy for handling multiple arguments if the option was received on the command line several times. `Throw`ing an error is the default, but `TakeLast`, `TakeFirst`, `TakeAll`, `Join`, `Reverse`, and `Sum` are also available. See the next four lines for shortcuts to set this more easily.                                                                                                                                                 |
 | `->take_last()`                                         | Only use the last option if passed several times. This is always true by default for bool options, regardless of the app default, but can be set to false explicitly with `->multi_option_policy()`.                                                                                                                                                                                                                                                      |
 | `->take_first()`                                        | sets `->multi_option_policy(CLI::MultiOptionPolicy::TakeFirst)`                                                                                                                                                                                                                                                                                                                                                                                           |
 | `->take_all()`                                          | sets `->multi_option_policy(CLI::MultiOptionPolicy::TakeAll)`                                                                                                                                                                                                                                                                                                                                                                                             |
 | `->join()`                                              | sets `->multi_option_policy(CLI::MultiOptionPolicy::Join)`, which uses newlines or the specified delimiter to join all arguments into a single string output.                                                                                                                                                                                                                                                                                             |
 | `->join(delim)`                                         | sets `->multi_option_policy(CLI::MultiOptionPolicy::Join)`, which uses `delim` to join all arguments into a single string output. this also sets the delimiter                                                                                                                                                                                                                                                                                            |
-| `->check(Validator)`                                    | perform a check on the returned results to verify they meet some criteria. See [Validators](./validators.md) for more info                                                                                                                                                                                                                                                                                                                                |
-| `->transform(Validator)`                                | Run a transforming validator on each value passed. See [Validators](./validators.md) for more info                                                                                                                                                                                                                                                                                                                                                        |
+| `->check(Validator)`                                    | perform a check on the returned results to verify they meet some criteria. See [Validators](@ref book-validators) for more info                                                                                                                                                                                                                                                                                                                           |
+| `->transform(Validator)`                                | Run a transforming validator on each value passed. See [Validators](@ref book-validators) for more info                                                                                                                                                                                                                                                                                                                                                   |
 | `->each(void(std::string))`                             | Run a function on each parsed value, _in order_.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `->default_str(string)`                                 | set a default string for use in the help and as a default value if no arguments are passed and a value is requested                                                                                                                                                                                                                                                                                                                                       |
 | `->default_function(std::string())`                     | Advanced: Change the function that `capture_default_str()` uses.                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -242,9 +242,10 @@ that to add option modifiers. A full listing of the option modifiers:
 | `->option_text(string)`                                 | Sets the text between the option name and description.                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 The `->check(...)` and `->transform(...)` modifiers can also take a callback
-function of the form `bool function(std::string)` that runs on every value that
-the option receives, and returns a value that tells CLI11 whether the check
-passed or failed.
+function that runs on every value that the option receives and returns an error
+message as a `std::string`; an empty string means the value passed. A `check`
+function receives the value by `const` reference, while a `transform` function
+may modify it.
 
 ### Multi Option policy
 
@@ -259,14 +260,15 @@ There are several options can be set through the
 | --------- | --------------------------------------------------------------------------------- |
 | Throw     | Throws an error if more values are given then expected                            |
 | TakeLast  | Selects the last expected number of values given                                  |
-| TakeFirst | Selects the first expected number of of values given                              |
+| TakeFirst | Selects the first expected number of values given                                 |
 | Join      | Joins the strings together using the `delimiter` given                            |
 | TakeAll   | Takes all the values                                                              |
 | Sum       | If the values are numeric, it sums them and returns the result                    |
 | Reverse   | Selects the last expected number of values given and return them in reverse order |
 
-NOTE: For reverse, the index used for an indexed validator is also applied in
-reverse order index 1 will be the last element and 2 second from last and so on.
+NOTE: For reverse, the index used for an indexed validator (a validator with an
+[application index](@ref book-validators)) is also applied in reverse order
+index 1 will be the last element and 2 second from last and so on.
 
 ## Using the `CLI::Option` pointer
 
@@ -280,11 +282,61 @@ them.
 ```cpp
 CLI::Option* opt = app.add_flag("--opt");
 
-CLI11_PARSE(app, argv, argc);
+CLI11_PARSE(app, argc, argv);
 
 if(* opt)
     std::cout << "Flag received " << opt->count() << " times." << '\n';
 ```
+
+## Getting results without a bound variable
+
+Binding a variable or a callback in the `add_*` call is the fastest way to get a
+result, and is what you should reach for first. When that is not possible, the
+values can be pulled back out of the option. These calls do the type conversion
+and processing at the point of the call, so keep them out of performance
+critical code.
+
+```cpp
+CLI::Option *opt = app.add_option("--opt");
+
+CLI11_PARSE(app, argc, argv);
+
+std::vector<std::string> raw = opt->results();  // every value, in order
+int value = opt->as<int>();                     // converted, one value
+std::vector<int> values = opt->as<std::vector<int>>();  // converted, all values
+opt->results(value);                            // same as as<int>(), without a copy
+```
+
+`as<T>()` and `results(T&)` apply the multi option policy for a single value,
+and return everything for a vector type. If you know that the results will be
+needed as a vector, tell CLI11 when you create the option, with
+`->expected(CLI::detail::expected_max_vector_size)` or `->allow_extra_args()`.
+
+You do not need to keep the pointer. `app["--opt"]` and
+`app.get_option("--opt")` find it again by any of its names:
+
+```cpp
+int value = app["--opt"]->as<int>();
+```
+
+## Options with a callback
+
+Instead of a variable, an option can take a function. `add_option_function<T>`
+converts the arguments to `T` first and hands you the finished value:
+
+```cpp
+app.add_option_function<int>("--count", [](int count) {
+    std::cout << "got " << count << '\n';
+});
+```
+
+The type argument is required, since it is what tells CLI11 how to parse. This
+pairs well with `->trigger_on_parse()` when the callback has to run while
+parsing rather than at the end; see the
+[custom_validator.cpp](https://github.com/CLIUtils/CLI11/blob/main/examples/custom_validator.cpp)
+example. `add_flag_function` is the flag counterpart, and takes a
+`void(std::int64_t)` function. For full control over the raw strings, see
+[Custom option callbacks](@ref book-advanced-topics).
 
 ## Inheritance of defaults
 
@@ -321,8 +373,8 @@ An example of usage:
 ```cpp
 app.option_defaults()->ignore_case()->group("Required");
 
-app.add_flag("--CaSeLeSs");
-app.get_group() // is "Required"
+CLI::Option* opt = app.add_flag("--CaSeLeSs");
+opt->get_group() // is "Required"
 ```
 
 Groups are mostly for visual organization, but an empty string for a group name
@@ -447,6 +499,19 @@ opt->expected(0,1);
 
 will create a hybrid option, that can exist on its own in which case the value
 "vvv" is used or if a value is given that value will be used.
+
+A container option takes as many argument values as it can, even if a delimiter
+is set. Set `allow_extra_args(false)` to take only one argument value, which is
+then split on the delimiter:
+
+```cpp
+std::vector<std::string> val;
+app.add_option("--opt",val)->delimiter(',')->allow_extra_args(false);
+```
+
+`--opt a,b file` now gives `{"a", "b"}` to `--opt` and leaves `file` for a
+positional. Without `allow_extra_args(false)`, `file` becomes a third element of
+`val`.
 
 There are some additional options that can be specified to modify an option for
 specific cases:

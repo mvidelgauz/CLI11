@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -14,7 +14,6 @@
 #include "../Encoding.hpp"
 
 // [CLI11:public_includes:set]
-#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -53,6 +52,13 @@
 // third
 #include <processthreadsapi.h>
 #include <shellapi.h>
+// CommandLineToArgvW lives in shell32. CMake/Bazel already link it when using the
+// CLI11 targets; this pragma covers MSVC/clang-cl consumers that only include the
+// headers (or clear CMAKE_CXX_STANDARD_LIBRARIES). See #1053 and
+// https://learn.microsoft.com/en-us/cpp/preprocessor/comment-c-cpp#lib
+#if defined(_MSC_VER)
+#pragma comment(lib, "shell32.lib")
+#endif
 #endif
 // [CLI11:argv_inl_includes:end]
 

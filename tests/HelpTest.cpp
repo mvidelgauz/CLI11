@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -139,6 +139,17 @@ TEST_CASE("THelp: FooterSubcommandHelp", "[help]") {
     CHECK(footer_loc != std::string::npos);
     // should only see the footer once
     CHECK(footer_loc2 == std::string::npos);
+}
+
+TEST_CASE("THelp: Description", "[help]") {
+    CLI::App app{"My prog"};
+    std::string x;
+    app.add_option("--option", x, "option description BD");
+
+    std::string help = app.help();
+    CHECK_THAT(help, Contains("option description BD"));
+    // there was an issue where an extra space was being generated in the description, so make sure that is not there
+    CHECK_THAT(help, !Contains("BD "));
 }
 
 TEST_CASE("THelp: OptionalPositional", "[help]") {
@@ -489,6 +500,30 @@ TEST_CASE("THelp: ExcludesSymmetric", "[help]") {
     CHECK_THAT(help, Contains("Excludes: --op2"));
 }
 
+TEST_CASE("THelp: NeedsSortedByName", "[help]") {
+    CLI::App app{"My prog"};
+
+    CLI::Option *option_b = app.add_flag("--optionB");
+    CLI::Option *option_a = app.add_flag("--optionA");
+    app.add_flag("--target")->needs(option_b)->needs(option_a);
+
+    std::string help = app.help();
+
+    CHECK_THAT(help, Contains("Needs: --optionA --optionB"));
+}
+
+TEST_CASE("THelp: ExcludesSortedByName", "[help]") {
+    CLI::App app{"My prog"};
+
+    CLI::Option *option_b = app.add_flag("--optionB");
+    CLI::Option *option_a = app.add_flag("--optionA");
+    app.add_flag("--target")->excludes(option_b)->excludes(option_a);
+
+    std::string help = app.help();
+
+    CHECK_THAT(help, Contains("Excludes: --optionA --optionB"));
+}
+
 TEST_CASE("THelp: ManualSetters", "[help]") {
 
     CLI::App app{"My prog"};
@@ -526,6 +561,25 @@ TEST_CASE("THelp: ManualSetters", "[help]") {
     CHECK_THAT(help, Contains("[18]"));
 }
 
+TEST_CASE("THelp: UnlimitedSubcommandsUsePlural", "[help]") {
+    // max==0 means unlimited (App::require_subcommand_max_); help must use plural.
+    CLI::App app{"My prog"};
+    app.add_subcommand("sub1");
+    app.add_subcommand("sub2");
+
+    // default max is 0 (unlimited)
+    CHECK(0u == app.get_require_subcommand_max());
+    CHECK_THAT(app.help(), Contains("Usage: [OPTIONS] [SUBCOMMANDS]"));
+
+    app.require_subcommand(0);  // still unlimited max
+    CHECK(0u == app.get_require_subcommand_max());
+    CHECK_THAT(app.help(), Contains("Usage: [OPTIONS] [SUBCOMMANDS]"));
+
+    app.require_subcommand(2, 0);  // min 2, max unlimited
+    CHECK(0u == app.get_require_subcommand_max());
+    CHECK_THAT(app.help(), Contains("Usage: [OPTIONS] SUBCOMMANDS"));
+}
+
 TEST_CASE("THelp: Subcom", "[help]") {
     CLI::App app{"My prog"};
 
@@ -543,6 +597,10 @@ TEST_CASE("THelp: Subcom", "[help]") {
 
     help = app.help();
     CHECK_THAT(help, Contains("Usage: [OPTIONS] SUBCOMMAND"));
+
+    app.require_subcommand(1, 0);
+    help = app.help();
+    CHECK_THAT(help, Contains("Usage: [OPTIONS] SUBCOMMANDS"));
 
     help = sub1->help();
     CHECK_THAT(help, Contains("sub1 [OPTIONS]"));
@@ -570,6 +628,10 @@ TEST_CASE("THelp: Subcom_alias", "[help]") {
     CHECK_THAT(help, Contains("Usage: [OPTIONS] [SUBCOMMANDS]"));
     CHECK_THAT(help, Contains("sub_alias1"));
     CHECK_THAT(help, Contains("sub_alias2"));
+
+    app.require_subcommand(0, 0);
+    help = app.help();
+    CHECK_THAT(help, Contains("Usage: [OPTIONS] [SUBCOMMANDS]"));
 }
 
 TEST_CASE("THelp: Subcom_alias_group", "[help]") {
@@ -585,6 +647,33 @@ TEST_CASE("THelp: Subcom_alias_group", "[help]") {
     CHECK_THAT(help, Contains("Usage: [OPTIONS] [SUBCOMMANDS]"));
     CHECK_THAT(help, Contains("sub_alias1"));
     CHECK_THAT(help, Contains("sub_alias2"));
+}
+
+// from https://github.com/CLIUtils/CLI11/issues/1269
+TEST_CASE("THelp: nested_subcommand", "[help]") {
+    CLI::App app{"My prog"};
+
+    auto *sub1 = app.add_subcommand("sub1", "Subcommand1 description test");
+    int opt1 = 0;
+    sub1->add_option("--opt1", opt1, "Option belonging to subc1");
+
+    // Level 2 subcommand under subc1 with fallthrough enabled
+    auto *subc2 = sub1->add_subcommand("subc2", "Second level command");
+    subc2->fallthrough();  // allow unknown options to fall through to parent
+    int opt2 = 0;
+    subc2->add_option("--opt2", opt2, "Option belonging to subc2");
+
+    try {
+        app.parse("sub1 subc2 --help");
+        CHECK(false);
+    } catch(const CLI::ParseError &e) {
+        std::ostringstream eout;
+        auto res = app.exit(e, eout);
+        std::string help = eout.str();
+        CHECK(res == 0);
+        CHECK_THAT(help, Contains("--opt2"));
+        CHECK_THAT(help, Contains("--opt1"));
+    }
 }
 
 TEST_CASE("THelp: MasterName", "[help]") {
@@ -1609,4 +1698,71 @@ TEST_CASE("TVersion: exit_with_required", "[help]") {
         CHECK_THAT(out.str(), Contains(CLI11_VERSION));
         CHECK(0 == ret);
     }
+}
+
+TEST_CASE("TVersion: help_precedence", "[help]") {
+    // help wins over version regardless of the order on the command line
+    CLI::App app;
+
+    app.set_version_flag("--version", CLI11_VERSION);
+
+    CHECK_THROWS_AS(app.parse("--version --help"), CLI::CallForHelp);
+    CHECK_THROWS_AS(app.parse("--help --version"), CLI::CallForHelp);
+}
+
+TEST_CASE("TVersion: no_parse_in_flight", "[help]") {
+    // version() works with no parse in flight and does not disturb parse results
+    CLI::App app;
+
+    app.set_version_flag("--version", CLI11_VERSION);
+    CHECK_THAT(app.version(), Equals(CLI11_VERSION));
+
+    try {
+        app.parse("--version");
+    } catch(const CLI::CallForVersion &v) {
+        CHECK_THAT(CLI11_VERSION, Equals(v.what()));
+    }
+    CHECK(1U == app.get_version_ptr()->count());
+    CHECK_THAT(app.version(), Equals(CLI11_VERSION));
+}
+
+TEST_CASE("TVersion: false_value", "[help]") {
+    // an explicit false value does not trigger the version output
+    CLI::App app;
+
+    app.set_version_flag("--version", CLI11_VERSION);
+
+    CHECK_NOTHROW(app.parse("--version=false"));
+}
+
+TEST_CASE("THelp: Delimiter", "[help]") {
+    CLI::App app{"My prog"};
+
+    std::vector<std::string> greedy;
+    app.add_option("--greedy", greedy, "Greedy")->delimiter(',');
+
+    std::vector<std::string> single;
+    app.add_option("--single", single, "Single")->delimiter(',')->allow_extra_args(false);
+
+    std::vector<std::string> plain;
+    app.add_option("--plain", plain, "Plain");
+
+    std::string help = app.help();
+
+    // A greedy option keeps the trailing ellipsis for the extra arguments it takes
+    CHECK_THAT(help, Contains("--greedy TEXT,... ..."));
+    CHECK_THAT(help, Contains("--single TEXT,..."));
+    CHECK_THAT(help, Contains("--plain TEXT ..."));
+}
+
+TEST_CASE("THelp: DelimiterNoTypeNames", "[help]") {
+    CLI::App app{"My prog"};
+
+    std::vector<std::string> val;
+    app.add_option("--opt", val, "Option")->delimiter(',');
+    app.get_formatter()->enable_option_type_names(false);
+
+    std::string help = app.help();
+
+    CHECK_THAT(help, !Contains(",..."));
 }

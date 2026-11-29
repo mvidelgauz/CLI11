@@ -1,3 +1,9 @@
+# Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
+# under NSF AWARD 1414736 and by the respective contributors.
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
 cmake_minimum_required(VERSION 3.14...4.2)
 # Note: this is a header only library. If you have an older CMake than 3.14,
 # just add the CLI11/include directory and that's all you need to do.
@@ -65,6 +71,7 @@ endif()
 option(CLI11_WARNINGS_AS_ERRORS "Turn all warnings into errors (for CI)")
 option(CLI11_SINGLE_FILE "Generate a single header file")
 option(CLI11_PRECOMPILED "Generate a precompiled static library instead of a header-only" OFF)
+option(CLI11_MODULES "Build CLI11 as a C++ module (requires C++20)" OFF)
 
 cmake_dependent_option(CLI11_SANITIZERS "Download the sanitizers CMake config" OFF
                        "NOT CMAKE_VERSION VERSION_LESS 3.15" OFF)
@@ -82,7 +89,7 @@ cmake_dependent_option(CLI11_BUILD_EXAMPLES_JSON "Build CLI11 json example" OFF
 
 cmake_dependent_option(
   CLI11_FULL_INSTALL "Install all headers regardless of SINGLE_FILE OR PRECOMPILED OPTIONS" OFF
-  "CLI11_SINGLE_FILE OR CLI11_PRECOMPILED" OFF)
+  "CLI11_SINGLE_FILE " OFF)
 
 cmake_dependent_option(CLI11_SINGLE_FILE_TESTS "Duplicate all the tests for a single file build"
                        OFF "BUILD_TESTING;CLI11_SINGLE_FILE" OFF)
@@ -105,8 +112,10 @@ if(NOT CLI11_FULL_INSTALL
   message(FATAL_ERROR "CLI11_PRECOMPILE and CLI11_SINGLE_FILE are mutually exclusive")
 endif()
 
-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND NOT DEFINED CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 11)
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+  set(CMAKE_CXX_STANDARD
+      11
+      CACHE STRING "The C++ standard to use")
 endif()
 
 if(NOT DEFINED CMAKE_CXX_EXTENSIONS)
@@ -156,6 +165,7 @@ set(CLI11_impl_headers
     ${CLI11_headerLoc}/impl/Option_inl.hpp
     ${CLI11_headerLoc}/impl/Split_inl.hpp
     ${CLI11_headerLoc}/impl/StringTools_inl.hpp
+    ${CLI11_headerLoc}/impl/TypeTools_inl.hpp
     ${CLI11_headerLoc}/impl/Validators_inl.hpp
     ${CLI11_headerLoc}/impl/ExtraValidators_inl.hpp
     ${CLI11_headerLoc}/impl/Encoding_inl.hpp
@@ -180,30 +190,36 @@ endif()
 # This folder should be installed
 if(CLI11_INSTALL OR CLI11_FULL_INSTALL)
 
-  # Use find_package on the installed package
-  # Since we have no custom code, we can directly write this
-  # to Config.cmake (otherwise we'd have a custom config and would
-  # import Targets.cmake
+  # Use find_package on the installed package: CLI11Config.cmake includes
+  # the exported CLI11Targets.cmake and adds the CLI11::Module alias
 
   # Add the version in a CMake readable way
   configure_file("cmake/CLI11ConfigVersion.cmake.in" "CLI11ConfigVersion.cmake" @ONLY)
 
-  # Make version available in the install
-  install(FILES "${PROJECT_BINARY_DIR}/CLI11ConfigVersion.cmake"
+  # Make version available in the install; the config wrapper adds the
+  # CLI11::Module alias when the module target is present
+  install(FILES "${PROJECT_BINARY_DIR}/CLI11ConfigVersion.cmake" "cmake/CLI11Config.cmake"
           DESTINATION "${CMAKE_INSTALL_DATADIR}/cmake/CLI11")
 
   # Install the export target as a file
   install(
     EXPORT CLI11Targets
-    FILE CLI11Config.cmake
+    FILE CLI11Targets.cmake
     NAMESPACE CLI11::
     DESTINATION "${CMAKE_INSTALL_DATADIR}/cmake/CLI11")
 
   # Use find_package on the installed package
-  export(
-    TARGETS CLI11
-    NAMESPACE CLI11::
-    FILE CLI11Targets.cmake)
+  if(CLI11_MODULES)
+    export(
+      TARGETS CLI11 CLI11_Module
+      NAMESPACE CLI11::
+      FILE CLI11Targets.cmake)
+  else()
+    export(
+      TARGETS CLI11
+      NAMESPACE CLI11::
+      FILE CLI11Targets.cmake)
+  endif()
 
   include(cmake/CLI11GeneratePkgConfig.cmake)
 
@@ -239,27 +255,29 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
   set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Command line parser with simple and intuitive interface")
   set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
   set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
-  set(CPACK_PACKAGE_DESCRIPTION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/CLI11.CPack.Description.txt")
+  set(CPACK_PACKAGE_DESCRIPTION_FILE
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CLI11.CPack.Description.txt")
   set(CPACK_SOURCE_GENERATOR "TGZ;ZIP")
 
-  # CPack collects *everything* except what's listed here.
+  # CPack collects *everything* except what's listed here. These are regular
+  # expressions, so use [.] for literal dots and anchor file names at the end.
   set(CPACK_SOURCE_IGNORE_FILES
-      /.git
+      /[.]git
       /dist
       /.*build.*
-      /\\\\.DS_Store
-      /.*\\\\.egg-info
+      /[.]DS_Store$
+      /.*[.]egg-info
       /var
-      /azure-pipelines.yml
-      /.ci
+      /azure-pipelines[.]yml$
+      /[.]ci
       /docs
       /examples
       /test_package
       /book
-      /.travis.yml
-      .swp
-      /.all-contributorsrc
-      /.pre-commit.*yaml)
+      /[.]travis[.]yml$
+      [.]swp$
+      /[.]all-contributorsrc$
+      /[.]pre-commit.*[.]yaml$)
 
   set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "all")
   set(CPACK_DEBIAN_COMPRESSION_TYPE "xz")

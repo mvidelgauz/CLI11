@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -57,6 +57,11 @@ TEST_CASE("StringBased: convert_arg_for_ini", "[config]") {
     CHECK("0b01101110010" == CLI::detail::convert_arg_for_ini("0b01101110010"));
     // binary fail
     CHECK("\"0b01102110010\"" == CLI::detail::convert_arg_for_ini("0b01102110010"));
+
+    // prefix without digits
+    CHECK("\"0x\"" == CLI::detail::convert_arg_for_ini("0x"));
+    CHECK("\"0o\"" == CLI::detail::convert_arg_for_ini("0o"));
+    CHECK("\"0b\"" == CLI::detail::convert_arg_for_ini("0b"));
 }
 
 TEST_CASE("StringBased: IniJoin", "[config]") {
@@ -91,6 +96,31 @@ TEST_CASE("StringBased: First", "[config]") {
     CHECK(output.at(1).name == "two");
     CHECK(output.at(1).inputs.size() == 1u);
     CHECK(output.at(1).inputs.at(0) == "four");
+}
+
+TEST_CASE("StringBased: EmptySectionSegment", "[config]") {
+    // a section with consecutive separators (e.g. [a..b]) yields empty parent segments;
+    // this must not crash when removing quotes from the parents
+    std::stringstream ofile;
+
+    ofile << "[a..b]\n";
+    ofile << "val=3\n";
+
+    ofile.seekg(0, std::ios::beg);
+
+    std::vector<CLI::ConfigItem> output;
+    CHECK_NOTHROW(output = CLI::ConfigINI().from_config(ofile));
+    REQUIRE_FALSE(output.empty());
+    // the value should still be present under the (cleaned-up) parent chain
+    bool found = false;
+    for(const auto &item : output) {
+        if(item.name == "val") {
+            found = true;
+            REQUIRE(item.inputs.size() == 1u);
+            CHECK(item.inputs.at(0) == "3");
+        }
+    }
+    CHECK(found);
 }
 
 TEST_CASE("StringBased: FirstWithComments", "[config]") {
@@ -366,6 +396,129 @@ TEST_CASE("StringBased: TomlMultiLineStringError", "[config]") {
     ofile.seekg(0, std::ios::beg);
 
     CHECK_THROWS(CLI::ConfigINI().from_config(ofile));
+}
+
+TEST_CASE("StringBased: TomlMultiLineStringIndented", "[config]") {
+    // Regression: indented key with multiline value must not corrupt the value
+    // by applying the trimmed delimiter_pos to the untrimmed buffer.
+    std::stringstream ofile;
+
+    ofile << "one = [three]\n";
+    ofile << "  two = '''\n";
+    ofile << "multiline content\n";
+    ofile << "'''\n";
+    ofile << "three=7    \n";
+
+    ofile.seekg(0, std::ios::beg);
+
+    std::vector<CLI::ConfigItem> output = CLI::ConfigINI().from_config(ofile);
+
+    CHECK(output.size() == 3u);
+    CHECK(output.at(0).name == "one");
+    CHECK(output.at(0).inputs.size() == 1u);
+    CHECK(output.at(0).inputs.at(0) == "three");
+    CHECK(output.at(1).name == "two");
+    CHECK(output.at(1).inputs.size() == 1u);
+    CHECK(output.at(1).inputs.at(0) == "multiline content");
+    CHECK(output.at(2).name == "three");
+    CHECK(output.at(2).inputs.size() == 1u);
+    CHECK(output.at(2).inputs.at(0) == "7");
+}
+
+TEST_CASE_METHOD(TApp, "TomlMultiLineStringPreservesContent", "[config]") {
+    const auto quote = GENERATE(std::string("'''"), std::string("\"\"\""));
+    const auto expected = GENERATE(std::string("\"quoted\""),
+                                   std::string("'quoted'"),
+                                   std::string("`quoted`"),
+                                   std::string("\"C:\\temp\\file\""),
+                                   std::string("\"C:\\Users\\name\""),
+                                   std::string("\"[one,two]\""),
+                                   std::string{});
+    const auto separate_lines = GENERATE(false, true);
+    INFO("quote: " << quote << ", expected: " << expected << ", separate_lines: " << separate_lines);
+
+    std::stringstream input;
+    input << "value = " << quote << (separate_lines ? "\n" : "")
+          << (quote == "'''" ? expected : CLI::detail::add_escaped_characters(expected)) << quote << '\n';
+    input << "ordinary = \"single\\tline\"\n";
+
+    const auto output = CLI::ConfigTOML().from_config(input);
+    REQUIRE(output.size() == 2u);
+    REQUIRE(output.at(0).inputs.size() == 1u);
+    CHECK(output.at(0).name == "value");
+    CHECK(output.at(0).inputs.at(0) == expected);
+    CHECK(output.at(1).inputs.at(0) == "single\tline");
+
+    std::string value;
+    std::string ordinary;
+    app.add_option("--value", value);
+    app.add_option("--ordinary", ordinary);
+    std::istringstream app_input(input.str());
+    app.parse_from_stream(app_input);
+    CHECK(value == expected);
+    CHECK(ordinary == "single\tline");
+}
+
+TEST_CASE("StringBased: TomlMultiLineStringTrailingText", "[config]") {
+    const auto quote = GENERATE(std::string("'''"), std::string("\"\"\""));
+    const auto tail = GENERATE(std::string("  "), std::string(" # comment"), std::string("\r"));
+    const auto separate_lines = GENERATE(false, true);
+    INFO("quote: " << quote << ", tail: " << tail << ", separate_lines: " << separate_lines);
+
+    std::stringstream input;
+    input << "value = " << quote << (separate_lines ? "\n" : "") << "abc" << quote << tail << '\n';
+    input << "other = 1\n";
+
+    const auto output = CLI::ConfigTOML().from_config(input);
+    REQUIRE(output.size() == 2u);
+    CHECK(output.at(0).name == "value");
+    CHECK(output.at(0).inputs == std::vector<std::string>{"abc"});
+    CHECK(output.at(1).name == "other");
+    CHECK(output.at(1).inputs == std::vector<std::string>{"1"});
+}
+
+TEST_CASE("StringBased: TomlMultiLineStringExtraQuotes", "[config]") {
+    const auto separate_lines = GENERATE(false, true);
+    INFO("separate_lines: " << separate_lines);
+
+    std::stringstream input;
+    input << "value = '''" << (separate_lines ? "\n" : "") << "abc'''' # comment\n";
+    input << "other = 1\n";
+
+    const auto output = CLI::ConfigTOML().from_config(input);
+    REQUIRE(output.size() == 2u);
+    CHECK(output.at(0).inputs == std::vector<std::string>{"abc'"});
+}
+
+TEST_CASE("StringBased: TomlMultiLineStringTextAfterQuotes", "[config]") {
+    std::stringstream input;
+    input << "value = '''a'''b'''\n";
+    input << "other = 1\n";
+
+    const auto output = CLI::ConfigTOML().from_config(input);
+    REQUIRE(output.size() == 2u);
+    CHECK(output.at(0).inputs == std::vector<std::string>{"a'''b"});
+}
+
+TEST_CASE("StringBased: TomlMultiLineCommentShortLine", "[config]") {
+    std::stringstream input;
+    input << "'''\n";
+    input << "ab\n";
+    input << "'''\n";
+    input << "value = 1\n";
+
+    const auto output = CLI::ConfigTOML().from_config(input);
+    REQUIRE(output.size() == 1u);
+    CHECK(output.at(0).name == "value");
+}
+
+TEST_CASE("StringBased: TomlMultiLineStringBinary", "[config]") {
+    std::stringstream input;
+    input << "value = '''B\"(\\x41\\x00)\"'''\n";
+
+    const auto output = CLI::ConfigTOML().from_config(input);
+    REQUIRE(output.size() == 1u);
+    CHECK(output.at(0).inputs == std::vector<std::string>{std::string("A\0", 2)});
 }
 
 TEST_CASE("StringBased: Spaces", "[config]") {
@@ -840,13 +993,17 @@ TEST_CASE_METHOD(TApp, "IniRequiredbadConfigurator", "[config]") {
     }
 
     app.set_config("--config", tmpini)->required();
-    app.config_formatter(std::make_shared<EvilConfig>());
+    auto evil = std::make_shared<EvilConfig>();
+    std::shared_ptr<CLI::Config> evilptr = evil;
+    app.config_formatter(evil);
     int two{0};
     app.add_option("--two", two);
     REQUIRE_THROWS_AS(run(), CLI::FileError);
+
+    REQUIRE_THROWS_AS(evilptr->to_config(&app, CLI::ConfigOutputMode::Active, true, ""), CLI::FileError);
 }
 
-TEST_CASE_METHOD(TApp, "IniNotRequiredbadConfigurator", "[config]") {
+TEST_CASE_METHOD(TApp, "IniNotRequiredBadConfigurator", "[config]") {
 
     TempFile tmpini{"TestIniTmp.ini"};
 
@@ -1418,6 +1575,104 @@ TEST_CASE_METHOD(TApp, "TomlDocStringComment3", "[config]") {
     CHECK(0 == one);
     CHECK(99 == two);
     CHECK(3 == three);
+}
+
+TEST_CASE_METHOD(TApp, "TomlSectionTrailingComment", "[config]") {
+    // a trailing comment on a section header should be stripped and the section recognized
+    TempFile tmpini{"TestIniTmp.ini"};
+
+    app.set_config("--config", tmpini);
+
+    {
+        std::ofstream out{tmpini};
+        out << "[default]" << '\n';
+        out << "val=1" << '\n';
+        out << "[subcom] # a comment about the subcommand" << '\n';
+        out << "val=2" << '\n';
+    }
+
+    int one{0}, two{0};
+    app.add_option("--val", one);
+    auto *subcom = app.add_subcommand("subcom");
+    subcom->add_option("--val", two);
+
+    run();
+
+    CHECK(one == 1);
+    CHECK(two == 2);
+}
+
+TEST_CASE_METHOD(TApp, "TomlQuotedSectionTrailingComment", "[config]") {
+    // stripping a trailing comment from a section header must skip comment characters inside quotes,
+    // and a header that is too short after the strip is ignored
+    TempFile tmpini{"TestIniTmp.ini"};
+
+    app.set_config("--config", tmpini);
+
+    {
+        std::ofstream out{tmpini};
+        out << "val=1" << '\n';
+        out << "[ # not a section" << '\n';
+        out << "[\"subcom\"] # a 'quoted' comment" << '\n';
+        out << "val=2" << '\n';
+    }
+
+    int one{0}, two{0};
+    app.add_option("--val", one);
+    auto *subcom = app.add_subcommand("subcom");
+    subcom->add_option("--val", two);
+
+    run();
+
+    CHECK(one == 1);
+    CHECK(two == 2);
+}
+
+TEST_CASE_METHOD(TApp, "TomlDocStringCommentOneLine", "[config]") {
+    // a multiline comment that opens and closes on the same line must not swallow the rest of the file
+    TempFile tmpini{"TestIniTmp.ini"};
+
+    app.set_config("--config", tmpini, "", true);
+
+    {
+        std::ofstream out{tmpini};
+        out << "'''comment on one line'''" << '\n';
+        out << "[default]" << '\n';
+        out << "one=35" << '\n';
+        out << R"("""another one line comment""")" << '\n';
+        out << "two=42" << '\n';
+    }
+
+    int one{0}, two{0};
+    app.add_option("--one", one);
+    app.add_option("--two", two);
+
+    CHECK_NOTHROW(run());
+    CHECK(35 == one);
+    CHECK(42 == two);
+}
+
+TEST_CASE_METHOD(TApp, "IniJoinEmbeddedDelimiterRoundTrip", "[config]") {
+    // a Join-policy option whose stored elements contain the join delimiter must fall back to the
+    // array form when written so that the value round-trips with the correct element count.  The
+    // detection compares opt->count() against the embedded-delimiter count (off-by-two fix).
+    TempFile tmpini{"TestIniTmp.ini"};
+
+    std::vector<std::string> vals;
+    auto *opt = app.add_option("--vals", vals)->delimiter(',')->multi_option_policy(CLI::MultiOptionPolicy::Join);
+
+    app.set_config("--config", tmpini);
+
+    // two separate elements, the second containing the delimiter through the [[ ]] vector escape
+    opt->add_result("c");
+    opt->add_result("[[aa,,bb]]");  // -> a single element literally equal to "[a,b]"
+    REQUIRE(opt->count() == 2u);
+
+    std::string str = app.config_to_str();
+    // because an element embeds the delimiter the writer must emit the array form (vals=[...]) rather
+    // than a bare quoted join (the buggy off-by-two produced vals="c,[a,b]")
+    CHECK_THAT(str, Contains("vals=["));
+    CHECK_THAT(str, !Contains("vals=\"c,[a,b]\""));
 }
 
 TEST_CASE_METHOD(TApp, "ConfigModifiers", "[config]") {
@@ -3284,12 +3539,12 @@ TEST_CASE_METHOD(TApp, "TomlOutputHiddenOptions", "[config]") {
     std::string str = app.config_to_str(true, true);
     CHECK_THAT(str, Contains("group1"));
     CHECK_THAT(str, Contains("group2"));
-    CHECK_THAT(str, Contains("dval=12.7"));
-    auto loc = str.find("dval=12.7");
+    CHECK_THAT(str, Contains("dval=12.699999999999999"));
+    auto loc = str.find("dval=12.699999999999999");
     auto locg1 = str.find("group1");
     CHECK(loc < locg1);
     // make sure it doesn't come twice
-    loc = str.find("dval=12.7", loc + 4);
+    loc = str.find("dval=12.699999999999999", loc + 4);
     CHECK(std::string::npos == loc);
 }
 
@@ -3354,6 +3609,23 @@ TEST_CASE_METHOD(TApp, "TomlOutputMultilineString", "[config]") {
     CHECK(desc == argString);
 }
 
+TEST_CASE_METHOD(TApp, "TomlOutputMultilineStringWithQuotes", "[config]") {
+    const auto quote = GENERATE(std::string("\""), std::string("'"), std::string("`"));
+    const std::string expected = quote + std::string(105, 'x') + "\n" + quote;
+    std::string value;
+    app.add_option("--value", value);
+    args = {"--value", expected};
+    run();
+
+    const auto config = app.config_to_str();
+    CHECK(config == "value='''" + expected + "'''\n");
+    app.clear();
+    value.clear();
+    std::istringstream input(config);
+    app.parse_from_stream(input);
+    CHECK(value == expected);
+}
+
 TEST_CASE_METHOD(TApp, "TomlOutputSubcommandMultiLineDescription", "[config]") {
     std::string flag = "flag";
     const std::string description = "Short flag description.\n";
@@ -3385,17 +3657,99 @@ TEST_CASE_METHOD(TApp, "TomlOutputOptionGroup", "[config]") {
     std::string str = app.config_to_str(true, true);
     CHECK_THAT(str, Contains("group1"));
     CHECK_THAT(str, Contains("group2"));
-    CHECK_THAT(str, Contains("dval=12.7"));
+    CHECK_THAT(str, Contains("dval=12.699999999999999"));
     CHECK_THAT(str, Contains("group3"));
     CHECK_THAT(str, Contains("g3 desc"));
-    auto loc = str.find("dval=12.7");
+    auto loc = str.find("dval=12.699999999999999");
     auto locg1 = str.find("group1");
     auto locg3 = str.find("group3");
     CHECK(loc > locg1);
     // make sure it doesn't come twice
-    loc = str.find("dval=12.7", loc + 4);
+    loc = str.find("dval=12.699999999999999", loc + 4);
     CHECK(std::string::npos == loc);
     CHECK(locg1 < locg3);
+}
+
+TEST_CASE_METHOD(TApp, "TomlOutputPlusGroupNoDuplication", "[config]") {
+    // A nested option group whose name starts with '+' gets its options merged into the
+    // parent's own option list by get_options(), so the config writer must not also recurse
+    // into it as a subcommand, or the option ends up written twice.
+    auto *input = app.add_option_group("Input");
+    auto *dim = input->add_option_group("+dim");
+    bool is2d{false};
+    bool is3d{false};
+    dim->add_flag("--2d", is2d);
+    dim->add_flag("--3d", is3d);
+
+    args = {"--2d"};
+    run();
+
+    std::string str = app.config_to_str();
+    auto loc = str.find("2d=true");
+    CHECK(loc != std::string::npos);
+    loc = str.find("2d=true", loc + 4);
+    CHECK(std::string::npos == loc);
+
+    // the duplicated line used to also break reading the config back in
+    std::istringstream nfile(str);
+    app.clear();
+    is2d = false;
+    app.parse_from_stream(nfile);
+    CHECK(is2d);
+}
+
+TEST_CASE_METHOD(TApp, "TomlOutputPlusGroupNamedSubcommand", "[config]") {
+    auto *plus = app.add_option_group("+plus");
+    auto *sub = plus->add_subcommand("sub");
+    int x{0};
+    sub->add_option("--x", x);
+
+    args = {"sub", "--x", "3"};
+    run();
+
+    CHECK_THAT(app.config_to_str(), Contains("sub.x=3"));
+    CHECK_THAT(app.config_to_str(true), Contains("sub.x=3"));
+}
+
+TEST_CASE_METHOD(TApp, "TomlOutputPlusGroupNestedGroup", "[config]") {
+    auto *plus = app.add_option_group("+plus");
+    auto *inner = plus->add_option_group("Inner");
+    bool flag{false};
+    inner->add_flag("--f", flag);
+
+    args = {"--f"};
+    run();
+
+    CHECK_THAT(app.config_to_str(), Contains("f=true"));
+    CHECK_THAT(app.config_to_str(true), Contains("f=true"));
+}
+
+TEST_CASE_METHOD(TApp, "TomlOutputPlusGroupCustomOptionGroup", "[config]") {
+    auto *plus = app.add_option_group("+plus");
+    bool flag{false};
+    plus->add_flag("--g", flag)->group("Special");
+
+    args = {"--g"};
+    run();
+
+    CHECK_THAT(app.config_to_str(), Contains("g=true"));
+}
+
+TEST_CASE_METHOD(TApp, "TomlOutputFallthroughNoDuplication", "[config]") {
+    int a{0};
+    int b{0};
+    app.add_option("--a", a);
+    auto *sub = app.add_subcommand("sub");
+    sub->fallthrough();
+    sub->add_option("--b", b);
+
+    args = {"--a", "1", "sub", "--b", "2"};
+    run();
+
+    std::string str = app.config_to_str(true);
+    CHECK_THAT(str, Contains("a=1"));
+    CHECK_THAT(str, Contains("sub.b=2"));
+    CHECK_THAT(str, !Contains("sub.a="));
 }
 
 TEST_CASE_METHOD(TApp, "TomlOutputVector", "[config]") {
@@ -3436,6 +3790,12 @@ TEST_CASE_METHOD(TApp, "ConfigOutputVectorCustom", "[config]") {
     run();
 
     std::string str = app.config_to_str();
+    CHECK(str == "vector:{1; 2; 3}\n");
+    // some extra calls to test the call chain
+    str = V->to_config(&app, false, false, "");
+    CHECK(str == "vector:{1; 2; 3}\n");
+
+    str = V->to_config(&app, CLI::ConfigOutputMode::AllDefaults, false, "");
     CHECK(str == "vector:{1; 2; 3}\n");
 }
 
@@ -3723,6 +4083,79 @@ TEST_CASE_METHOD(TApp, "ConfigWriteReadNegated", "[config]") {
     CHECK_FALSE(flag);
 }
 
+// code example based on https://github.com/CLIUtils/CLI11/issues/541
+TEST_CASE_METHOD(TApp, "ConfigWriteAllDefaults", "[config]") {
+
+    TempFile tmpini{"TestIniTmp.ini"};
+
+    app.set_config("--config", tmpini);
+
+    TempFile tmpexist{"existing-file.txt"};
+
+    {
+        std::ofstream out{tmpexist};
+        out << "file-test";
+    }
+
+    auto *create = app.add_subcommand("create");
+    std::string create_path{"create-path"};
+    create->add_option("--create-path", create_path, "A file which must not exist")
+        ->capture_default_str()
+        ->check(CLI::NonexistentPath);
+
+    auto *load = app.add_subcommand("load");
+    std::string load_path(tmpexist);
+    load->add_option("--load-path", load_path, "A file which must exist")
+        ->capture_default_str()
+        ->check(CLI::ExistingFile);
+    // validators run during the config to string
+    std::string configOut = app.config_to_str(true, false);
+    CHECK_THAT(configOut, Contains("create.create-path"));
+    CHECK_THAT(configOut, Contains("load.load-path"));
+
+    {
+        std::ofstream out{tmpini};
+        out << configOut;
+    }
+
+    args = {"--config", tmpini};
+    CHECK_NOTHROW(run());
+}
+
+// code example based on https://github.com/CLIUtils/CLI11/issues/541
+TEST_CASE_METHOD(TApp, "ConfigWriteDefaultActiveSubcommands", "[config]") {
+
+    TempFile tmpini{"TestIniTmp.ini"};
+
+    app.set_config("--config", tmpini);
+
+    auto *create = app.add_subcommand("create");
+    std::string create_path{"create-path"};
+    create->add_option("--create-path", create_path)->capture_default_str()->check(CLI::NonexistentPath);
+
+    auto *load = app.add_subcommand("load");
+    std::string load_path{"load-path"};
+    load->add_option("--load-path", load_path)->capture_default_str()->check(CLI::ExistingPath);
+
+    args = {"create"};
+    run();
+
+    std::string activeConfig = app.config_to_str(CLI::ConfigOutputMode::ActiveSubcommandDefaults, false);
+    CHECK_THAT(activeConfig, Contains("create.create-path"));
+    CHECK_THAT(activeConfig, !Contains("load.load-path"));
+
+    {
+        std::ofstream out{tmpini};
+        out << activeConfig;
+    }
+
+    create_path = "not-right-path";
+    args = {"--config", tmpini};
+    CHECK_NOTHROW(run());
+
+    CHECK(create_path == "create-path");
+}
+
 /////// INI output tests
 
 TEST_CASE_METHOD(TApp, "IniOutputSimple", "[config]") {
@@ -3808,12 +4241,12 @@ TEST_CASE_METHOD(TApp, "IniOutputHiddenOptions", "[config]") {
     std::string str = app.config_to_str(true, true);
     CHECK_THAT(str, Contains("group1"));
     CHECK_THAT(str, Contains("group2"));
-    CHECK_THAT(str, Contains("dval=12.7"));
-    auto loc = str.find("dval=12.7");
+    CHECK_THAT(str, Contains("dval=12.699999999999999"));
+    auto loc = str.find("dval=12.699999999999999");
     auto locg1 = str.find("group1");
     CHECK(loc < locg1);
     // make sure it doesn't come twice
-    loc = str.find("dval=12.7", loc + 4);
+    loc = str.find("dval=12.699999999999999", loc + 4);
     CHECK(std::string::npos == loc);
 }
 
@@ -3843,6 +4276,17 @@ TEST_CASE_METHOD(TApp, "IniOutputMultiLineDescription", "[config]") {
     CHECK_THAT(str, Contains("; Some short description.\n"));
     CHECK_THAT(str, Contains("; That has lines.\n"));
     CHECK_THAT(str, Contains(flag + "=false\n"));
+}
+
+TEST_CASE_METHOD(TApp, "IniOutputCRLFDescriptions", "[config]") {
+    app.description("First app line.\r\nSecond app line.");
+    app.add_flag("--some_flag", "First option line.\r\nSecond option line.");
+    app.config_formatter(std::make_shared<CLI::ConfigINI>());
+    run();
+
+    const std::string str = app.config_to_str(true, true);
+    CHECK_THAT(str, Contains(";; First app line.\r\n;; Second app line.\n"));
+    CHECK_THAT(str, Contains("; First option line.\r\n; Second option line.\n"));
 }
 
 TEST_CASE_METHOD(TApp, "IniOutputOptionGroupMultiLineDescription", "[config]") {
@@ -3892,15 +4336,15 @@ TEST_CASE_METHOD(TApp, "IniOutputOptionGroup", "[config]") {
     std::string str = app.config_to_str(true, true);
     CHECK_THAT(str, Contains("group1"));
     CHECK_THAT(str, Contains("group2"));
-    CHECK_THAT(str, Contains("dval=12.7"));
+    CHECK_THAT(str, Contains("dval=12.699999999999999"));
     CHECK_THAT(str, Contains("group3"));
     CHECK_THAT(str, Contains("g3 desc"));
-    auto loc = str.find("dval=12.7");
+    auto loc = str.find("dval=12.699999999999999");
     auto locg1 = str.find("group1");
     auto locg3 = str.find("group3");
     CHECK(loc > locg1);
     // make sure it doesn't come twice
-    loc = str.find("dval=12.7", loc + 4);
+    loc = str.find("dval=12.699999999999999", loc + 4);
     CHECK(std::string::npos == loc);
     CHECK(locg1 < locg3);
 }

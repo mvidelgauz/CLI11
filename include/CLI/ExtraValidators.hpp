@@ -1,11 +1,11 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
 // SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
-#if (defined(CLI11_ENABLE_EXTRA_VALIDATORS) && CLI11_ENABLE_EXTRA_VALIDATORS == 1) ||                                  \
+#if (defined(CLI11_ENABLE_EXTRA_VALIDATORS) && CLI11_ENABLE_EXTRA_VALIDATORS != 0) ||                                  \
     (!defined(CLI11_DISABLE_EXTRA_VALIDATORS) || CLI11_DISABLE_EXTRA_VALIDATORS == 0)
 // IWYU pragma: private, include "CLI/CLI.hpp"
 
@@ -15,14 +15,18 @@
 #include "Validators.hpp"
 
 // [CLI11:public_includes:set]
-#include <cmath>
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iostream>
-#include <limits>
+#include <initializer_list>
+#include <iterator>
+#include <locale>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 // [CLI11:public_includes:end]
@@ -58,7 +62,7 @@ template <typename DesiredType> class TypeValidator : public Validator {
 };
 
 /// Check for a number
-const TypeValidator<double> Number("NUMBER");
+CLI11_MODULE_INLINE const TypeValidator<double> Number("NUMBER");
 
 /// Produce a bounded range (factory). Min and max are inclusive.
 class Bound : public Validator {
@@ -68,6 +72,9 @@ class Bound : public Validator {
     /// Note that the constructor is templated, but the struct is not, so C++17 is not
     /// needed to provide nice syntax for Range(a,b).
     template <typename T> Bound(T min_val, T max_val) {
+        if(detail::is_nan(min_val) || detail::is_nan(max_val)) {
+            throw ValidationError("Bound endpoints must not be NaN");
+        }
         std::stringstream out;
         out << detail::type_name<T>() << " bounded to [" << min_val << " - " << max_val << "]";
         description(out.str());
@@ -78,6 +85,12 @@ class Bound : public Validator {
             bool converted = lexical_cast(input, val);
             if(!converted) {
                 return std::string("Value ") + input + " could not be converted";
+            }
+            if(detail::is_nan(val)) {
+                std::stringstream err;
+                err << "Value " << input << " cannot be bounded to [";
+                err << min_val << " - " << max_val << "]";
+                return err.str();
             }
             if(val < min_val)
                 input = detail::to_string(min_val);
@@ -95,7 +108,7 @@ class Bound : public Validator {
 // Static is not needed here, because global const implies static.
 
 /// Check for an IP4 address
-const detail::IPV4Validator ValidIPV4;
+CLI11_MODULE_INLINE const detail::IPV4Validator ValidIPV4;
 
 namespace detail {
 template <typename T,
@@ -222,21 +235,24 @@ class IsMember : public Validator {
         // Make a local copy of the filter function, using a std::function if not one already
         std::function<local_item_t(local_item_t)> filter_fn = filter_function;
 
+        // Store a single copy of the set in a shared_ptr so the lambdas below can share it
+        auto shared_set = std::make_shared<T>(std::move(set));
+
         // This is the type name for help, it will take the current version of the set contents
-        desc_function_ = [set]() { return detail::generate_set(detail::smart_deref(set)); };
+        desc_function_ = [shared_set]() { return detail::generate_set(detail::smart_deref(*shared_set)); };
 
         // This is the function that validates
         // It stores a copy of the set pointer-like, so shared_ptr will stay alive
-        func_ = [set, filter_fn](std::string &input) {
+        func_ = [shared_set, filter_fn](std::string &input) {
             using CLI::detail::lexical_cast;
             local_item_t b;
             if(!lexical_cast(input, b)) {
-                throw ValidationError(input);  // name is added later
+                return input;  // name is added later
             }
             if(filter_fn) {
                 b = filter_fn(b);
             }
-            auto res = detail::search(set, b, filter_fn);
+            auto res = detail::search(*shared_set, b, filter_fn);
             if(res.first) {
                 // Make sure the version in the input string is identical to the one in the set
                 if(filter_fn) {
@@ -248,7 +264,7 @@ class IsMember : public Validator {
             }
 
             // If you reach this point, the result was not found
-            return input + " not in " + detail::generate_set(detail::smart_deref(set));
+            return input + " not in " + detail::generate_set(detail::smart_deref(*shared_set));
         };
     }
 
@@ -293,10 +309,13 @@ class Transformer : public Validator {
         // Make a local copy of the filter function, using a std::function if not one already
         std::function<local_item_t(local_item_t)> filter_fn = filter_function;
 
-        // This is the type name for help, it will take the current version of the set contents
-        desc_function_ = [mapping]() { return detail::generate_map(detail::smart_deref(mapping)); };
+        // Store a single copy of the mapping in a shared_ptr so the lambdas below can share it
+        auto shared_mapping = std::make_shared<T>(std::move(mapping));
 
-        func_ = [mapping, filter_fn](std::string &input) {
+        // This is the type name for help, it will take the current version of the set contents
+        desc_function_ = [shared_mapping]() { return detail::generate_map(detail::smart_deref(*shared_mapping)); };
+
+        func_ = [shared_mapping, filter_fn](std::string &input) {
             using CLI::detail::lexical_cast;
             local_item_t b;
             if(!lexical_cast(input, b)) {
@@ -306,7 +325,7 @@ class Transformer : public Validator {
             if(filter_fn) {
                 b = filter_fn(b);
             }
-            auto res = detail::search(mapping, b, filter_fn);
+            auto res = detail::search(*shared_mapping, b, filter_fn);
             if(res.first) {
                 input = detail::value_string(detail::pair_adaptor<element_t>::second(*res.second));
             }
@@ -353,11 +372,14 @@ class CheckedTransformer : public Validator {
         // Make a local copy of the filter function, using a std::function if not one already
         std::function<local_item_t(local_item_t)> filter_fn = filter_function;
 
-        auto tfunc = [mapping]() {
+        // Store a single copy of the mapping in a shared_ptr so the lambdas below can share it
+        auto shared_mapping = std::make_shared<T>(std::move(mapping));
+
+        auto tfunc = [shared_mapping]() {
             std::string out("value in ");
-            out += detail::generate_map(detail::smart_deref(mapping)) + " OR {";
+            out += detail::generate_map(detail::smart_deref(*shared_mapping)) + " OR {";
             out += detail::join(
-                detail::smart_deref(mapping),
+                detail::smart_deref(*shared_mapping),
                 [](const iteration_type_t &v) {
                     return detail::value_string(detail::pair_adaptor<element_t>::second(v));
                 },
@@ -368,7 +390,7 @@ class CheckedTransformer : public Validator {
 
         desc_function_ = tfunc;
 
-        func_ = [mapping, tfunc, filter_fn](std::string &input) {
+        func_ = [shared_mapping, tfunc, filter_fn](std::string &input) {
             using CLI::detail::lexical_cast;
             local_item_t b;
             bool converted = lexical_cast(input, b);
@@ -376,13 +398,13 @@ class CheckedTransformer : public Validator {
                 if(filter_fn) {
                     b = filter_fn(b);
                 }
-                auto res = detail::search(mapping, b, filter_fn);
+                auto res = detail::search(*shared_mapping, b, filter_fn);
                 if(res.first) {
                     input = detail::value_string(detail::pair_adaptor<element_t>::second(*res.second));
                     return std::string{};
                 }
             }
-            for(const auto &v : detail::smart_deref(mapping)) {
+            for(const auto &v : detail::smart_deref(*shared_mapping)) {
                 auto output_string = detail::value_string(detail::pair_adaptor<element_t>::second(v));
                 if(output_string == input) {
                     return std::string();
@@ -430,7 +452,7 @@ class AsNumberWithUnit : public Validator {
   public:
     /// Adjust AsNumberWithUnit behavior.
     /// CASE_SENSITIVE/CASE_INSENSITIVE controls how units are matched.
-    /// UNIT_OPTIONAL/UNIT_REQUIRED throws ValidationError
+    /// UNIT_OPTIONAL/UNIT_REQUIRED reports a validation error
     ///   if UNIT_REQUIRED is set and unit literal is not found.
     enum Options : std::uint8_t {
         CASE_SENSITIVE = 0,
@@ -453,12 +475,13 @@ class AsNumberWithUnit : public Validator {
 
             detail::rtrim(input);
             if(input.empty()) {
-                throw ValidationError("Input is empty");
+                return std::string("Input is empty");
             }
 
             // Find split position between number and prefix
             auto unit_begin = input.end();
-            while(unit_begin > input.begin() && std::isalpha(*(unit_begin - 1), std::locale())) {
+            const std::locale loc{};
+            while(unit_begin > input.begin() && std::isalpha(*(unit_begin - 1), loc)) {
                 --unit_begin;
             }
 
@@ -467,7 +490,7 @@ class AsNumberWithUnit : public Validator {
             detail::trim(input);
 
             if(opts & UNIT_REQUIRED && unit.empty()) {
-                throw ValidationError("Missing mandatory unit");
+                return std::string("Missing mandatory unit");
             }
             if(opts & CASE_INSENSITIVE) {
                 unit = detail::to_lower(unit);
@@ -475,8 +498,7 @@ class AsNumberWithUnit : public Validator {
             if(unit.empty()) {
                 using CLI::detail::lexical_cast;
                 if(!lexical_cast(input, num)) {
-                    throw ValidationError(std::string("Value ") + input + " could not be converted to " +
-                                          detail::type_name<Number>());
+                    return std::string("Value ") + input + " could not be converted to " + detail::type_name<Number>();
                 }
                 // No need to modify input if no unit passed
                 return {};
@@ -485,24 +507,23 @@ class AsNumberWithUnit : public Validator {
             // find corresponding factor
             auto it = mapping.find(unit);
             if(it == mapping.end()) {
-                throw ValidationError(unit +
-                                      " unit not recognized. "
-                                      "Allowed values: " +
-                                      detail::generate_map(mapping, true));
+                return unit +
+                       " unit not recognized. "
+                       "Allowed values: " +
+                       detail::generate_map(mapping, true);
             }
 
             if(!input.empty()) {
                 using CLI::detail::lexical_cast;
                 bool converted = lexical_cast(input, num);
                 if(!converted) {
-                    throw ValidationError(std::string("Value ") + input + " could not be converted to " +
-                                          detail::type_name<Number>());
+                    return std::string("Value ") + input + " could not be converted to " + detail::type_name<Number>();
                 }
                 // perform safe multiplication
                 bool ok = detail::checked_multiply(num, it->second);
                 if(!ok) {
-                    throw ValidationError(detail::to_string(num) + " multiplied by " + unit +
-                                          " factor would cause number overflow. Use smaller value.");
+                    return detail::to_string(num) + " multiplied by " + unit +
+                           " factor would cause number overflow. Use smaller value.";
                 }
             } else {
                 num = static_cast<Number>(it->second);
@@ -536,7 +557,7 @@ class AsNumberWithUnit : public Validator {
                     throw ValidationError(std::string("Several matching lowercase unit representations are found: ") +
                                           s);
                 }
-                lower_mapping[detail::to_lower(kv.first)] = kv.second;
+                lower_mapping[std::move(s)] = kv.second;
             }
             mapping = std::move(lower_mapping);
         }
@@ -562,7 +583,7 @@ inline AsNumberWithUnit::Options operator|(const AsNumberWithUnit::Options &a, c
 /// Converts a human-readable size string (with unit literal) to uin64_t size.
 /// Example:
 ///   "100" => 100
-///   "1 b" => 100
+///   "1 b" => 1
 ///   "10Kb" => 10240 // you can configure this to be interpreted as kilobyte (*1000) or kibibyte (*1024)
 ///   "10 KB" => 10240
 ///   "10 kb" => 10240
@@ -588,7 +609,7 @@ class AsSizeValue : public AsNumberWithUnit {
     static std::map<std::string, result_t> init_mapping(bool kb_is_1000);
 
     /// Cache calculated mapping
-    static std::map<std::string, result_t> get_mapping(bool kb_is_1000);
+    static const std::map<std::string, result_t> &get_mapping(bool kb_is_1000);
 };
 
 #if defined(CLI11_ENABLE_EXTRA_VALIDATORS) && CLI11_ENABLE_EXTRA_VALIDATORS != 0
@@ -602,14 +623,22 @@ class PermissionValidator : public Validator {
 };
 }  // namespace detail
 
+class FileSizeValidator : public Validator {
+  public:
+    explicit FileSizeValidator(std::uint64_t min_size, std::uint64_t max_size = 0);
+};
+
 /// Check that the file exist and available for read
-const detail::PermissionValidator ReadPermissions(detail::Permission::read);
+CLI11_MODULE_INLINE const detail::PermissionValidator ReadPermissions(detail::Permission::read);
 
 /// Check that the file exist and available for write
-const detail::PermissionValidator WritePermissions(detail::Permission::write);
+CLI11_MODULE_INLINE const detail::PermissionValidator WritePermissions(detail::Permission::write);
 
-/// Check that the file exist and available for write
-const detail::PermissionValidator ExecPermissions(detail::Permission::exec);
+/// Check that the file exist and available for execute
+CLI11_MODULE_INLINE const detail::PermissionValidator ExecPermissions(detail::Permission::exec);
+
+/// Check that the file exists and is not empty
+CLI11_MODULE_INLINE const FileSizeValidator NonEmptyFile(1, 0);
 #endif
 
 #endif

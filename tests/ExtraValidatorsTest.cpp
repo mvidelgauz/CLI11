@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -9,7 +9,9 @@
 #include <cmath>
 
 #include <chrono>
+#include <complex>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -19,6 +21,18 @@ TEST_CASE("Validators:basic", "[helpers]") { CHECK(true); }
 
 #if (defined(CLI11_ENABLE_EXTRA_VALIDATORS) && CLI11_ENABLE_EXTRA_VALIDATORS == 1) ||                                  \
     (!defined(CLI11_DISABLE_EXTRA_VALIDATORS) || CLI11_DISABLE_EXTRA_VALIDATORS == 0)
+
+TEST_CASE("Validators: OrAcceptsMixedMembershipErrors", "[helpers]") {
+    auto validator = CLI::IsMember({"one", "two"}) | CLI::IsMember({1, 2});
+    CHECK(validator("one").empty());
+    CHECK(validator("1").empty());
+    CHECK_FALSE(validator("three").empty());
+
+    auto reversed = CLI::IsMember({1, 2}) | CLI::IsMember({"one", "two"});
+    CHECK(reversed("one").empty());
+    CHECK(reversed("1").empty());
+    CHECK_FALSE(reversed("three").empty());
+}
 
 TEST_CASE("Validators: IPValidate1", "[helpers]") {
     std::string ip = "1.1.1.1";
@@ -42,6 +56,31 @@ TEST_CASE("Validators: IPValidate1", "[helpers]") {
     CHECK_FALSE(CLI::ValidIPV4(ip).empty());
     ip = "11.22";
     CHECK_FALSE(CLI::ValidIPV4(ip).empty());
+}
+
+TEST_CASE("Validators: IPV4 negative zero", "[helpers]") {
+    for(std::string ip :
+        {"-0.0.0.0", "127.-0.0.1", "127.0.-0.1", "127.0.0.-0", "127.0.0.-00", "127.0.0.-0x0", "127.0.0. -0"}) {
+        INFO(ip);
+        CHECK_FALSE(CLI::ValidIPV4(ip).empty());
+    }
+    for(std::string ip : {"0.0.0.0",
+                          "255.255.255.255",
+                          "127.0.0.1",
+                          "192.168.1.2",
+                          "0x7f.0.0.1",
+                          "127.0.0.0xFF",
+                          "127.0.0.0b1",
+                          "+127.0.0.1",
+                          "127.0.0.+1",
+                          " 127.0.0.1",
+                          "127.0.0.1 ",
+                          "127.0. 0.1",
+                          "127.0.0.\t1",
+                          "127.0.0.0000"}) {
+        INFO(ip);
+        CHECK(CLI::ValidIPV4(ip).empty());
+    }
 }
 
 TEST_CASE("Validators: NumberValidator", "[helpers]") {
@@ -107,6 +146,56 @@ TEST_CASE_METHOD(TApp, "BoundTests", "[transform]") {
     CHECK(help.find("[3.4 - 5.9]") != std::string::npos);
 }
 
+TEST_CASE_METHOD(TApp, "BoundRejectsNaN", "[transform]") {
+    double value{0.0};
+    app.add_option("-s", value)->transform(CLI::Bound(0.0, 1.0));
+    args = {"-s", "nan"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+    args = {"-s", "NaN"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+    args = {"-s", "0"};
+    CHECK_NOTHROW(run());
+    CHECK(value == 0.0);
+    args = {"-s", "1"};
+    CHECK_NOTHROW(run());
+    CHECK(value == 1.0);
+}
+
+TEST_CASE("BoundRejectsNaNEndpoints", "[transform]") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS_AS(CLI::Bound(nan, 1.0), CLI::ValidationError);
+    CHECK_THROWS_AS(CLI::Bound(0.0, nan), CLI::ValidationError);
+    CHECK_THROWS_AS(CLI::Bound(nan), CLI::ValidationError);
+}
+
+TEST_CASE_METHOD(TApp, "BoundInteger", "[transform]") {
+    int ivalue{0};
+    app.add_option("-i", ivalue)->transform(CLI::Bound(10, 20));
+    args = {"-i", "5"};
+    CHECK_NOTHROW(run());
+    CHECK(ivalue == 10);
+    args = {"-i", "25"};
+    CHECK_NOTHROW(run());
+    CHECK(ivalue == 20);
+    args = {"-i", "15"};
+    CHECK_NOTHROW(run());
+    CHECK(ivalue == 15);
+}
+
+TEST_CASE_METHOD(TApp, "BoundWithInfiniteBounds", "[transform]") {
+    double value{0.0};
+    const auto infinity = std::numeric_limits<double>::infinity();
+    app.add_option("--value", value)->transform(CLI::Bound(-infinity, infinity));
+    args = {"--value", "inf"};
+    CHECK_NOTHROW(run());
+    CHECK(value == infinity);
+    args = {"--value", "-inf"};
+    CHECK_NOTHROW(run());
+    CHECK(value == -infinity);
+    args = {"--value", "nan"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+}
+
 TEST_CASE_METHOD(TApp, "typeCheck", "[app]") {
 
     /// Note that this must be a double in Range, too
@@ -122,6 +211,16 @@ TEST_CASE_METHOD(TApp, "typeCheck", "[app]") {
     CHECK_THROWS_AS(run(), CLI::ValidationError);
 
     args = {"--one=4.568"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+}
+
+TEST_CASE_METHOD(TApp, "TypeValidatorRejectsEmptyComplexValue", "[app]") {
+    app.add_option("--value")->check(CLI::TypeValidator<std::complex<double>>());
+
+    args = {"--value", "1+2i"};
+    CHECK_NOTHROW(run());
+
+    args = {"--value", ""};
     CHECK_THROWS_AS(run(), CLI::ValidationError);
 }
 
@@ -646,6 +745,168 @@ TEST_CASE_METHOD(TApp, "noPermissionCheck", "[validate]") {
 
     CHECK(myfile == filename);
     std::remove(myfile.c_str());
+}
+
+TEST_CASE_METHOD(TApp, "FileSizeValidatorMinOnly", "[validate]") {
+    std::string smallfile{"TestSmallFile.txt"};
+    std::string largefile{"TestLargeFile.txt"};
+    if(std::filesystem::exists(smallfile)) {
+        std::filesystem::remove(smallfile);
+    }
+    if(std::filesystem::exists(largefile)) {
+        std::filesystem::remove(largefile);
+    }
+
+    // Create a small file (1 byte)
+    {
+        std::ofstream ofs(smallfile);
+        ofs << "a";
+    }
+    CHECK(std::filesystem::file_size(smallfile) == 1);
+
+    // Create a large file (100 bytes)
+    {
+        std::ofstream ofs(largefile);
+        for(int i = 0; i < 100; ++i) {
+            ofs << "a";
+        }
+    }
+    CHECK(std::filesystem::file_size(largefile) == 100);
+
+    // Test min only (at least 50 bytes)
+    CLI::FileSizeValidator minValidator(50);
+    CHECK(!minValidator(smallfile).empty());  // smallfile is too small
+    CHECK(minValidator(largefile).empty());   // largefile is ok
+
+    // Test with app
+    std::string filename = "Failed";
+    app.add_option("--file", filename)->check(minValidator);
+    args = {"--file", largefile};
+    run();
+    CHECK(largefile == filename);
+
+    std::filesystem::remove(smallfile);
+    std::filesystem::remove(largefile);
+}
+
+TEST_CASE_METHOD(TApp, "FileSizeValidatorRange", "[validate]") {
+    std::string smallfile{"TestSmallFile.txt"};
+    std::string largefile{"TestLargeFile.txt"};
+    std::string hugefile{"TestHugeFile.txt"};
+    std::string nonExistingFile{"FileDoesnotExist.txt"};
+    if(std::filesystem::exists(smallfile)) {
+        std::filesystem::remove(smallfile);
+    }
+    if(std::filesystem::exists(largefile)) {
+        std::filesystem::remove(largefile);
+    }
+    if(std::filesystem::exists(hugefile)) {
+        std::filesystem::remove(hugefile);
+    }
+
+    // Create a small file (1 byte)
+    {
+        std::ofstream ofs(smallfile);
+        ofs << "a";
+    }
+    CHECK(std::filesystem::file_size(smallfile) == 1);
+
+    // Create a large file (100 bytes)
+    {
+        std::ofstream ofs(largefile);
+        for(int i = 0; i < 100; ++i) {
+            ofs << "a";
+        }
+    }
+    CHECK(std::filesystem::file_size(largefile) == 100);
+
+    // Create a huge file (1000 bytes)
+    {
+        std::ofstream ofs(hugefile);
+        for(int i = 0; i < 1000; ++i) {
+            ofs << "a";
+        }
+    }
+    CHECK(std::filesystem::file_size(hugefile) == 1000);
+
+    // Test min and max (between 10 and 200 bytes)
+    CLI::FileSizeValidator rangeValidator(10, 200);
+    CHECK(!rangeValidator(smallfile).empty());        // smallfile is too small
+    CHECK(rangeValidator(largefile).empty());         // largefile is ok
+    CHECK(!rangeValidator(hugefile).empty());         // too big
+    CHECK(!rangeValidator(nonExistingFile).empty());  // doesn't exist
+    // Test with app
+    std::string filename = "Failed";
+    app.add_option("--file", filename)->check(rangeValidator);
+    args = {"--file", largefile};
+    run();
+    CHECK(largefile == filename);
+
+    std::filesystem::remove(smallfile);
+    std::filesystem::remove(largefile);
+    std::filesystem::remove(hugefile);
+}
+
+TEST_CASE_METHOD(TApp, "NonEmptyFile", "[validate]") {
+    std::string emptyfile{"TestEmptyFile.txt"};
+    std::string nonemptyfile{"TestNonEmptyFile.txt"};
+    std::string nonExistingFile{"FileDoesnotExist.txt"};
+    if(std::filesystem::exists(emptyfile)) {
+        std::filesystem::remove(emptyfile);
+    }
+    if(std::filesystem::exists(nonemptyfile)) {
+        std::filesystem::remove(nonemptyfile);
+    }
+
+    // Create an empty file
+    {
+        std::ofstream ofs(emptyfile);
+    }
+    CHECK(std::filesystem::file_size(emptyfile) == 0);
+
+    // Create a non-empty file
+    {
+        std::ofstream ofs(nonemptyfile);
+        ofs << "content";
+    }
+    CHECK(std::filesystem::file_size(nonemptyfile) > 0);
+
+    // Test NonEmptyFile
+    CHECK(!CLI::NonEmptyFile(emptyfile).empty());    // empty file fails
+    CHECK(CLI::NonEmptyFile(nonemptyfile).empty());  // non-empty file passes
+
+    // Test with app
+    std::string filename = "Failed";
+    app.add_option("--file", filename)->check(CLI::NonEmptyFile);
+    args = {"--file", nonemptyfile};
+    run();
+    CHECK(nonemptyfile == filename);
+
+    std::filesystem::remove(emptyfile);
+    std::filesystem::remove(nonemptyfile);
+    // test with a file that doesn't exist
+    CHECK(!CLI::NonEmptyFile(nonExistingFile).empty());
+}
+
+TEST_CASE_METHOD(TApp, "NonEmptyFileFail", "[validate]") {
+    std::string emptyfile{"TestEmptyFile.txt"};
+    if(std::filesystem::exists(emptyfile)) {
+        std::filesystem::remove(emptyfile);
+    }
+
+    // Create an empty file
+    {
+        std::ofstream ofs(emptyfile);
+    }
+    CHECK(std::filesystem::file_size(emptyfile) == 0);
+
+    // Test with app - should fail
+    std::string filename = "Failed";
+    app.add_option("--file", filename)->check(CLI::NonEmptyFile);
+    args = {"--file", emptyfile};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+
+    std::filesystem::remove(emptyfile);
 }
 #endif
 #endif

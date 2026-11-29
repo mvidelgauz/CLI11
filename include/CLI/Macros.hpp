@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
@@ -62,15 +62,15 @@
 
 /** detection of rtti */
 #ifndef CLI11_USE_STATIC_RTTI
-#if (defined(_HAS_STATIC_RTTI) && _HAS_STATIC_RTTI)
-#define CLI11_USE_STATIC_RTTI 1
-#elif defined(__cpp_rtti)
-#if (defined(_CPPRTTI) && _CPPRTTI == 0)
-#define CLI11_USE_STATIC_RTTI 1
-#else
+#if defined(_MSC_VER)
+#if defined(_CPPRTTI)
 #define CLI11_USE_STATIC_RTTI 0
+#else
+#define CLI11_USE_STATIC_RTTI 1
 #endif
-#elif (defined(__GCC_RTTI) && __GXX_RTTI)
+#elif defined(__cpp_rtti)
+#define CLI11_USE_STATIC_RTTI 0
+#elif defined(__GXX_RTTI)
 #define CLI11_USE_STATIC_RTTI 0
 #else
 #define CLI11_USE_STATIC_RTTI 1
@@ -104,21 +104,22 @@
 #endif
 #endif
 
-/** <codecvt> availability */
-#if !defined(CLI11_CPP26) && !defined(CLI11_HAS_CODECVT)
-#if defined(__GNUC__) && !defined(__llvm__) && !defined(__INTEL_COMPILER) && __GNUC__ < 5
+/** <codecvt> availability (the header is only included where it is used) */
+#ifndef CLI11_HAS_CODECVT
+#if defined CLI11_CPP17 && defined __has_include
+#if __has_include(<version>)
+#include <version>
+#endif
+#endif
+#if defined(CLI11_CPP26)
+#define CLI11_HAS_CODECVT 0
+// libc++ reports the wstring_convert deprecation inside its own header, where a pragma cannot silence it
+#elif defined(CLI11_CPP17) && defined(_LIBCPP_VERSION)
+#define CLI11_HAS_CODECVT 0
+#elif defined(__GNUC__) && !defined(__llvm__) && !defined(__INTEL_COMPILER) && __GNUC__ < 5
 #define CLI11_HAS_CODECVT 0
 #else
 #define CLI11_HAS_CODECVT 1
-#include <codecvt>
-#endif
-#else
-#if defined(CLI11_HAS_CODECVT)
-#if CLI11_HAS_CODECVT > 0
-#include <codecvt>
-#endif
-#else
-#define CLI11_HAS_CODECVT 0
 #endif
 #endif
 

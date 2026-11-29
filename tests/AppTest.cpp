@@ -1,22 +1,40 @@
-// Copyright (c) 2017-2025, University of Cincinnati, developed by Henry Schreiner
+// Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
 // under NSF AWARD 1414736 and by the respective contributors.
 // All rights reserved.
 //
 // SPDX-License-Identifier: BSD-3-Clause
 
+// A user override makes the RTTI detection test below meaningless.
+#ifdef CLI11_USE_STATIC_RTTI
+#define CLI11_TEST_RTTI_OVERRIDDEN
+#endif
+
 #include "app_helper.hpp"
-#include <cmath>
 
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
-#include <map>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#define PLATFORM_TEXT(x) _PLATFORM_TEXT(x)
+#define _PLATFORM_TEXT(x) L##x
+using tchar = wchar_t;
+#include <process.h>
+#else
+#define PLATFORM_TEXT(x) x
+using tchar = char;
+#include <csignal>
+#include <cstring>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 TEST_CASE_METHOD(TApp, "OneFlagShort", "[app]") {
     app.add_flag("-c,--count");
@@ -74,6 +92,17 @@ TEST_CASE_METHOD(TApp, "OneFlagShortValuesAs", "[app]") {
     REQUIRE(vec.size() == 2U);
     CHECK(2 == vec[0]);
     CHECK(1 == vec[1]);
+}
+
+// argc==0 (achievable via execve with an empty argv) must not underflow or dereference argv[0]
+TEST_CASE_METHOD(TApp, "ParseZeroArgc", "[app]") {
+    app.name("preset_name");
+    app.add_flag("-c,--count");
+    const char *const *argv = nullptr;
+    CHECK_NOTHROW(app.parse(0, argv));
+    // the preset name must be left untouched
+    CHECK(app.get_name() == "preset_name");
+    CHECK(app.count("--count") == 0u);
 }
 
 TEST_CASE_METHOD(TApp, "OneFlagShortWindows", "[app]") {
@@ -419,7 +448,7 @@ TEST_CASE_METHOD(TApp, "OneStringEqualVersionSingleStringQuotedEscapedCharacters
     app.add_option("-s,--string", str);
     app.add_option("-t,--tstr", str2);
     app.add_option("-m,--mstr", str3);
-    app.parse(R"raw(--string="this is my \n\"quoted\" string" -t 'qst\ring 2' -m=`"quoted\n string"`")raw");
+    app.parse(R"raw(--string="this is my \n\"quoted\" string" -t 'qst\ring 2' -m=`"quoted\n string"`)raw");
     CHECK("this is my \n\"quoted\" string" == str);  // escaped
     CHECK("qst\\ring 2" == str2);                    // literal
     CHECK("\"quoted\\n string\"" == str3);           // double quoted literal
@@ -463,6 +492,18 @@ TEST_CASE_METHOD(TApp, "OneStringFlagLike", "[app]") {
     CHECK(str.empty());
 }
 
+TEST_CASE_METHOD(TApp, "SmallFloatingPointDefaultVal", "[app]") {
+    double value = 0.0;
+
+    auto *opt = app.add_option("--value", value);
+
+    opt->default_val(1e-8);
+
+    run();
+
+    CHECK(value == Approx(1e-8));
+}
+
 TEST_CASE_METHOD(TApp, "OneIntFlagLike", "[app]") {
     int val{0};
     auto *opt = app.add_option("-i", val)->expected(0, 1);
@@ -476,6 +517,35 @@ TEST_CASE_METHOD(TApp, "OneIntFlagLike", "[app]") {
     opt->default_val(9);
     run();
     CHECK(9 == val);
+}
+
+TEST_CASE_METHOD(TApp, "SmallFloatDefaultVal", "[app]") {
+    float value = 0.0f;
+    auto *opt = app.add_option("--value", value);
+    opt->default_val(1e-7f);
+    run();
+    CHECK(value == Approx(1e-7f));
+}
+
+TEST_CASE_METHOD(TApp, "SmallFloatingPointPairDefault", "[app]") {
+    std::pair<double, double> p{0.0, 0.0};
+    auto *opt = app.add_option("--pair", p)->expected(0, 2);
+    std::pair<double, double> pdef{1e-8, 2e-8};
+    opt->default_val(pdef);
+    run();
+    CHECK(p.first == Approx(1e-8));
+    CHECK(p.second == Approx(2e-8));
+}
+
+TEST_CASE_METHOD(TApp, "SmallFloatingPointVectorDefault", "[app]") {
+    std::vector<double> v;
+    auto *opt = app.add_option("--vec", v)->expected(-2);
+    std::vector<double> vdef{1e-8, 2e-8};
+    opt->default_val(vdef);
+    run();
+    REQUIRE(v.size() == 2);
+    CHECK(v[0] == Approx(1e-8));
+    CHECK(v[1] == Approx(2e-8));
 }
 
 TEST_CASE_METHOD(TApp, "PairDefault", "[app]") {
@@ -942,6 +1012,22 @@ TEST_CASE_METHOD(TApp, "SumOptString", "[app]") {
     run();
 
     CHECK("i2" == val);
+}
+
+TEST_CASE_METHOD(TApp, "SumOptClearResetsProc", "[app]") {
+    // Regression test: Option::clear() must also clear proc_results_ so that
+    // a subsequent parse is not contaminated by a previous run's processed values.
+    int val = 0;
+    auto *opt = app.add_option("--val", val)->multi_option_policy(CLI::MultiOptionPolicy::Sum);
+
+    args = {"--val=2", "--val=3"};
+    run();
+    CHECK(5 == val);
+
+    opt->clear();
+    opt->add_result("7");
+    (void)opt->as<int>();  // triggers reduction into proc_results_
+    CHECK(7 == opt->as<int>());
 }
 
 TEST_CASE_METHOD(TApp, "ReverseOpt", "[app]") {
@@ -2029,6 +2115,43 @@ TEST_CASE_METHOD(TApp, "FileExists", "[app]") {
     CHECK(!CLI::ExistingFile(myfile).empty());
 }
 
+TEST_CASE_METHOD(TApp, "ExistingFileEmptyDefaultValue", "[app]") {
+    std::string filename = "";
+
+    app.add_option("--file", filename)->check(CLI::ExistingFile);
+
+    args = {};  // <-- key case: option not provided
+
+    CHECK_NOTHROW(run());
+    CHECK(filename.empty());
+}
+
+TEST_CASE_METHOD(TApp, "ExistingFileEmptyStringIsRejected", "[app]") {
+    std::string filename = "initial_value";
+
+    app.add_option("--file", filename)->check(CLI::ExistingFile);
+
+    args = {"--file", ""};  // explicit empty string input
+
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+    CHECK(filename == "initial_value");  // ensure no overwrite
+}
+
+// Test for file name using std::filesystem::path
+#if defined CLI11_HAS_FILESYSTEM && CLI11_HAS_FILESYSTEM > 0
+TEST_CASE_METHOD(TApp, "ExistingFileEmptyFilesystemPathIsRejected", "[app]") {
+    std::filesystem::path filename{"initial_value"};
+
+    app.add_option("--file", filename)->check(CLI::ExistingFile);
+
+    args = {"--file", ""};
+
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+
+    CHECK(filename == std::filesystem::path{"initial_value"});
+}
+#endif
+
 TEST_CASE_METHOD(TApp, "DefaultedResult", "[app]") {
     std::string sval = "NA";
     int ival{0};
@@ -2336,6 +2459,49 @@ TEST_CASE_METHOD(TApp, "RangeFloat", "[app]") {
     run();
 }
 
+TEST_CASE_METHOD(TApp, "RangeRejectsNaN", "[app]") {
+    double value{0.0};
+    app.add_option("--ratio", value)->check(CLI::Range(0.0, 1.0));
+    args = {"--ratio", "nan"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+    args = {"--ratio", "NaN"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+    args = {"--ratio", "0"};
+    CHECK_NOTHROW(run());
+    CHECK(value == 0.0);
+    args = {"--ratio", "1"};
+    CHECK_NOTHROW(run());
+    CHECK(value == 1.0);
+}
+
+TEST_CASE("RangeRejectsNaNEndpoints", "[app]") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS_AS(CLI::Range(nan, 1.0), CLI::ValidationError);
+    CHECK_THROWS_AS(CLI::Range(0.0, nan), CLI::ValidationError);
+    CHECK_THROWS_AS(CLI::Range(nan), CLI::ValidationError);
+}
+
+TEST_CASE_METHOD(TApp, "PositiveNumberRejectsNaN", "[app]") {
+    double value{0.0};
+    app.add_option("--value", value)->check(CLI::PositiveNumber);
+    args = {"--value", "nan"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+}
+
+TEST_CASE_METHOD(TApp, "RangeWithInfiniteBounds", "[app]") {
+    double value{0.0};
+    const auto infinity = std::numeric_limits<double>::infinity();
+    app.add_option("--value", value)->check(CLI::Range(-infinity, infinity));
+    args = {"--value", "inf"};
+    CHECK_NOTHROW(run());
+    CHECK(value == infinity);
+    args = {"--value", "-inf"};
+    CHECK_NOTHROW(run());
+    CHECK(value == -infinity);
+    args = {"--value", "nan"};
+    CHECK_THROWS_AS(run(), CLI::ValidationError);
+}
+
 TEST_CASE_METHOD(TApp, "NonNegative", "[app]") {
 
     std::string res;
@@ -2547,10 +2713,60 @@ TEST_CASE_METHOD(TApp, "PrefixCommand", "[app]") {
     CHECK(rem.size() == 4U);
 }
 
+// PrefixCommandMode::PositionalOnly must not stop parsing at an unrecognized *option*; a
+// registered option after one still gets recognized regardless of order (#1374)
+TEST_CASE_METHOD(TApp, "PrefixCommandPositionalOnly", "[app]") {
+    bool known{false};
+    app.add_flag("--known", known);
+    app.prefix_command(CLI::PrefixCommandMode::PositionalOnly);
+
+    args = {"--known", "--unknown"};
+    run();
+    CHECK(known);
+    CHECK(app.remaining().size() == 1U);
+
+    known = false;
+    args = {"--unknown", "--known"};
+    run();
+    CHECK(known);
+    CHECK(app.remaining().size() == 1U);  // only "--unknown" left over
+
+    // a positional still stops parsing and dumps everything after it
+    known = false;
+    args = {"positional", "--known"};
+    run();
+    CHECK_FALSE(known);
+    CHECK(app.remaining() == std::vector<std::string>{"positional", "--known"});
+
+    // the "--" separator also stops parsing
+    known = false;
+    args = {"--", "--known"};
+    run();
+    CHECK_FALSE(known);
+    CHECK(app.remaining() == std::vector<std::string>{"--", "--known"});
+}
+
 // makes sure the error throws on the rValue version of the parse
 TEST_CASE_METHOD(TApp, "ExtrasErrorRvalueParse", "[app]") {
 
     CHECK_THROWS_AS(app.parse(std::vector<std::string>({"-x", "45", "-f", "27"})), CLI::ExtrasError);
+}
+
+// the two-argument ExtrasError(name, args) must still report its class name through get_name(),
+// like every other error class, while preserving the message content
+TEST_CASE_METHOD(TApp, "ExtrasErrorName", "[app]") {
+    app.name("myprog");
+    args = {"extra1", "extra2"};
+    try {
+        run();
+        CHECK(false);
+    } catch(const CLI::ExtrasError &err) {
+        CHECK(err.get_name() == "ExtrasError");
+        std::string message = err.what();
+        CHECK_THAT(message, Contains("extra1"));
+        CHECK_THAT(message, Contains("extra2"));
+        CHECK_THAT(message, Contains("myprog"));
+    }
 }
 
 TEST_CASE_METHOD(TApp, "AllowExtrasCascadeDirect", "[app]") {
@@ -2630,10 +2846,6 @@ TEST_CASE_METHOD(TApp, "CheckSubcomFail", "[app]") {
     CHECK_THROWS_AS(CLI::detail::AppFriend::parse_subcommand(&app, args), CLI::HorribleError);
 }
 
-TEST_CASE_METHOD(TApp, "FallthroughParentFail", "[app]") {
-    CHECK_THROWS_AS(CLI::detail::AppFriend::get_fallthrough_parent(&app), CLI::HorribleError);
-}
-
 TEST_CASE_METHOD(TApp, "FallthroughParents", "[app]") {
     auto *sub = app.add_subcommand("test");
     CHECK(&app == CLI::detail::AppFriend::get_fallthrough_parent(sub));
@@ -2653,6 +2865,31 @@ TEST_CASE_METHOD(TApp, "FallthroughParents", "[app]") {
 
     ogb2->name("groupb");
     CHECK(ogb2 == CLI::detail::AppFriend::get_fallthrough_parent(ogb3));
+
+    CHECK(CLI::detail::AppFriend::get_fallthrough_parent(&app) == nullptr);
+}
+
+TEST_CASE_METHOD(TApp, "ConstFallthroughParents", "[app]") {
+    auto *sub = app.add_subcommand("test");
+    CHECK(&app == CLI::detail::AppFriend::get_fallthrough_parent(const_cast<const CLI::App *>(sub)));
+
+    auto *ssub = sub->add_subcommand("sub2");
+    CHECK(sub == CLI::detail::AppFriend::get_fallthrough_parent(const_cast<const CLI::App *>(ssub)));
+
+    auto *og1 = app.add_option_group("g1");
+    auto *og2 = og1->add_option_group("g2");
+    auto *og3 = og2->add_option_group("g3");
+    CHECK(&app == CLI::detail::AppFriend::get_fallthrough_parent(const_cast<const CLI::Option_group *>(og3)));
+
+    auto *ogb1 = sub->add_option_group("g1");
+    auto *ogb2 = ogb1->add_option_group("g2");
+    auto *ogb3 = ogb2->add_option_group("g3");
+    CHECK(sub == CLI::detail::AppFriend::get_fallthrough_parent(const_cast<const CLI::Option_group *>(ogb3)));
+
+    ogb2->name("groupb");
+    CHECK(ogb2 == CLI::detail::AppFriend::get_fallthrough_parent(const_cast<const CLI::Option_group *>(ogb3)));
+
+    CHECK(CLI::detail::AppFriend::get_fallthrough_parent(const_cast<const CLI::App *>(&app)) == nullptr);
 }
 
 TEST_CASE_METHOD(TApp, "OptionWithDefaults", "[app]") {
@@ -2979,38 +3216,132 @@ TEST_CASE("C20_compile", "simple") {
     CHECK_FALSE(flag->empty());
 }
 
+#ifdef _WIN32
+// The precompiled mode does not include any Windows headers through CLI11
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+static int spawn_subprocess_win32(const wchar_t *path, wchar_t *commandline) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    REQUIRE(CreateProcessW(path, commandline, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi));
+    WaitForSingleObject(pi.hProcess, INFINITE);
+
+    DWORD exitcode;  // NOLINT(cppcoreguidelines-init-variables)
+    REQUIRE(GetExitCodeProcess(pi.hProcess, &exitcode));
+
+    return static_cast<int>(exitcode);
+}
+#else
+#include <pthread.h>
+static int spawn_subprocess_posix(const char *path, char *const *argv) {
+    // NOLINTBEGIN(cppcoreguidelines-init-variables)
+    pid_t pid;
+    sigset_t old, reset;
+    struct sigaction sa, oldint, oldquit;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_IGN;
+    int status = -1, ret;
+    posix_spawnattr_t attr;
+    // NOLINTEND(cppcoreguidelines-init-variables)
+
+    pthread_testcancel();
+
+    sigaction(SIGINT, &sa, &oldint);
+    sigaction(SIGQUIT, &sa, &oldquit);
+    sigaddset(&sa.sa_mask, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &sa.sa_mask, &old);
+
+    sigemptyset(&reset);
+    if(oldint.sa_handler != SIG_IGN)
+        sigaddset(&reset, SIGINT);
+    if(oldquit.sa_handler != SIG_IGN)
+        sigaddset(&reset, SIGQUIT);
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setsigmask(&attr, &old);
+    posix_spawnattr_setsigdefault(&attr, &reset);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    CHECK((ret = posix_spawn(&pid, path, nullptr, &attr, argv, nullptr)) == 0);
+
+    if(ret == 0)
+        while(waitpid(pid, &status, 0) < 0 && errno != EINTR) {
+        }
+
+    sigaction(SIGINT, &oldint, nullptr);
+    sigaction(SIGQUIT, &oldquit, nullptr);
+    sigprocmask(SIG_SETMASK, &old, nullptr);
+
+    return status;
+}
+#endif
+
+static int spawn_app_exe(const tchar *path) {
+#ifdef _WIN32
+    std::wstring args{L"app_exe 1234 false \"hello world\""};
+    return spawn_subprocess_win32(path, &args[0]);
+#else
+    std::string arg0{"app_exe"};
+    std::string arg1{"1234"};
+    std::string arg2{"false"};
+    std::string arg3{"hello world"};
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+    char *const args[] = {&arg0[0], &arg1[0], &arg2[0], &arg3[0], nullptr};
+    return spawn_subprocess_posix(path, args);
+#endif
+}
+
 // #845
 TEST_CASE("Ensure UTF-8", "[app]") {
-    const char *commandline = CLI11_ENSURE_UTF8_EXE " 1234 false \"hello world\"";
-    int retval = std::system(commandline);
+    auto retval = spawn_app_exe(PLATFORM_TEXT(CLI11_ENSURE_UTF8_EXE));
 
     if(retval == -1) {
-        FAIL("Executable '" << commandline << "' reported that argv pointer changed where it should not have been");
+        FAIL("Executable " CLI11_ENSURE_UTF8_EXE " reported that argv pointer changed where it should not have been");
     }
 
     if(retval > 0) {
-        FAIL("Executable '" << commandline << "' reported different argv at index " << (retval - 1));
+        FAIL("Executable " CLI11_ENSURE_UTF8_EXE " reported different argv at index " << (retval - 1));
     }
 
     if(retval != 0) {
-        FAIL("Executable '" << commandline << "' failed with an unknown return code");
+        FAIL("Executable " CLI11_ENSURE_UTF8_EXE " failed with an unknown return code");
     }
 }
 
 // #845
 TEST_CASE("Ensure UTF-8 called twice", "[app]") {
-    const char *commandline = CLI11_ENSURE_UTF8_TWICE_EXE " 1234 false \"hello world\"";
-    int retval = std::system(commandline);
+    auto retval = spawn_app_exe(PLATFORM_TEXT(CLI11_ENSURE_UTF8_TWICE_EXE));
 
     if(retval == -1) {
-        FAIL("Executable '" << commandline << "' reported that argv pointer changed where it should not have been");
+        FAIL("Executable " CLI11_ENSURE_UTF8_TWICE_EXE
+             " reported that argv pointer changed where it should not have been");
     }
 
     if(retval > 0) {
-        FAIL("Executable '" << commandline << "' reported different argv at index " << (retval - 1));
+        FAIL("Executable " CLI11_ENSURE_UTF8_TWICE_EXE " reported different argv at index " << (retval - 1));
     }
 
     if(retval != 0) {
-        FAIL("Executable '" << commandline << "' failed with an unknown return code");
+        FAIL("Executable " CLI11_ENSURE_UTF8_TWICE_EXE " failed with an unknown return code");
     }
 }
+
+#ifndef CLI11_TEST_RTTI_OVERRIDDEN
+#if defined(_CPPRTTI) || (!defined(_MSC_VER) && (defined(__cpp_rtti) || defined(__GXX_RTTI)))
+TEST_CASE_METHOD(TApp, "CustomConfigRTTIDetection", "[app]") {
+    struct OtherConfig : CLI::Config {
+        std::string to_config(const CLI::App *, bool, bool, std::string) const override { return {}; }
+        std::vector<CLI::ConfigItem> from_config(std::istream &) const override { return {}; }
+    };
+
+    // The static cast in get_config_formatter_base is undefined behavior for OtherConfig.
+    REQUIRE(CLI11_USE_STATIC_RTTI == 0);
+    app.config_formatter(std::make_shared<OtherConfig>());
+    CHECK(app.get_config_formatter_base() == nullptr);
+}
+#else
+TEST_CASE("StaticRTTIWithoutRTTI", "[app]") { CHECK(CLI11_USE_STATIC_RTTI == 1); }
+#endif
+#endif

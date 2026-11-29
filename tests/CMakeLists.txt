@@ -1,3 +1,9 @@
+# Copyright (c) 2017-2026, University of Cincinnati, developed by Henry Schreiner
+# under NSF AWARD 1414736 and by the respective contributors.
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
 if(CLI11_SANITIZERS AND ${CMAKE_VERSION} VERSION_GREATER "3.15")
   message(STATUS "Using arsenm/sanitizers-cmake")
   FetchContent_Declare(
@@ -23,7 +29,13 @@ endif()
 # Add boost to test boost::optional (currently explicitly requested)"
 option(CLI11_BOOST "Turn on boost test (currently may fail with Boost 1.70)" OFF)
 if(CLI11_BOOST)
-  find_package(Boost 1.61 REQUIRED)
+  find_package(Boost 1.61 QUIET CONFIG)
+  if(NOT Boost_FOUND)
+    find_package(Boost 1.61 QUIET)
+  endif()
+  if(NOT Boost_FOUND)
+    message(FATAL_ERROR "Boost 1.61+ requested via CLI11_BOOST, but not found.")
+  endif()
 endif()
 set(boost-optional-def $<$<BOOL:${Boost_FOUND}>:CLI11_BOOST_OPTIONAL>)
 
@@ -65,7 +77,7 @@ endif()
 
 set(CLI11_MULTIONLY_TESTS TimerTest)
 
-find_package(Catch2 CONFIG)
+find_package(Catch2 CONFIG QUIET)
 
 if(Catch2_FOUND)
   if(NOT TARGET Catch2::Catch2)
@@ -82,18 +94,29 @@ if(Catch2_FOUND)
     target_compile_definitions(Catch2::Catch2WithMain INTERFACE -DCLI11_CATCH3)
   endif()
 else()
-  message(STATUS "Downloading Catch2")
+  set(catch2_url https://github.com/philsquared/Catch/releases/download/v2.13.10/catch.hpp)
+  set(catch2_header "${CMAKE_CURRENT_BINARY_DIR}/catch2/catch.hpp")
+  set(catch2_hash "3725c0f0a75f376a5005dde31ead0feb8f7da7507644c201b814443de8355170")
 
-  # FetchContent would be better, but requires newer CMake.
-  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/catch2")
-  set(url https://github.com/philsquared/Catch/releases/download/v2.13.10/catch.hpp)
-  file(
-    DOWNLOAD ${url} "${CMAKE_CURRENT_BINARY_DIR}/catch2/catch.hpp"
-    STATUS status
-    EXPECTED_HASH SHA256=3725c0f0a75f376a5005dde31ead0feb8f7da7507644c201b814443de8355170)
-  list(GET status 0 error)
-  if(error)
-    message(FATAL_ERROR "Could not download ${url}, and Catch2 not found on your system.")
+  if(EXISTS "${catch2_header}")
+    file(SHA256 "${catch2_header}" catch2_cached_hash)
+  endif()
+
+  if(EXISTS "${catch2_header}" AND catch2_cached_hash STREQUAL catch2_hash)
+    message(STATUS "Using cached Catch2 header")
+  else()
+    message(STATUS "Catch2 not found; downloading Catch2")
+
+    # FetchContent would be better, but requires newer CMake.
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/catch2")
+    file(
+      DOWNLOAD ${catch2_url} "${catch2_header}"
+      STATUS status
+      EXPECTED_HASH SHA256=${catch2_hash})
+    list(GET status 0 error)
+    if(error)
+      message(FATAL_ERROR "Could not download ${catch2_url}, and Catch2 not found on your system.")
+    endif()
   endif()
   add_library(catch_main main.cpp catch.hpp)
   target_include_directories(catch_main PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -140,7 +163,7 @@ function(add_dependent_application_definitions TARGET)
                                PRIVATE CLI11_${APP_UPPERCASE}_EXE="$<TARGET_FILE:${APP}>")
 
     if(WIN32)
-      target_link_libraries(${APP} PRIVATE Shell32)
+      target_link_libraries(${APP} PRIVATE shell32)
     endif()
   endforeach()
 endfunction()
@@ -154,9 +177,10 @@ macro(add_catch_test TESTNAME)
   set_target_properties(${TESTNAME} PROPERTIES FOLDER "Tests")
   if(CLI11_FORCE_LIBCXX)
     set_property(
-      TARGET ${T}
+      TARGET ${TESTNAME}
       APPEND_STRING
       PROPERTY LINK_FLAGS -stdlib=libc++)
+    target_link_libraries(${TESTNAME} PUBLIC c++abi)
   endif()
 endmacro()
 
@@ -213,6 +237,10 @@ if(CMAKE_CXX_STANDARD GREATER 16)
   file(REMOVE ${CMAKE_BINARY_DIR}/test_atomic.cpp)
 endif()
 
+find_package(Threads)
+
+target_link_libraries(AppTest PRIVATE Threads::Threads)
+
 # Add -Wno-deprecated-declarations to DeprecatedTest
 set(no-deprecated-declarations $<$<CXX_COMPILER_ID:MSVC>:/wd4996>
                                $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wno-deprecated-declarations>)
@@ -220,6 +248,12 @@ target_compile_options(DeprecatedTest PRIVATE ${no-deprecated-declarations})
 if(TARGET DeprecatedTest_Single)
   target_compile_options(DeprecatedTest_Single PRIVATE ${no-deprecated-declarations})
 endif()
+
+# Check relative header includes without CLI11's include directories
+add_executable(header_include_test header_include_test.cpp)
+target_link_libraries(header_include_test PRIVATE CLI11_warnings)
+set_target_properties(header_include_test PROPERTIES FOLDER "Tests")
+add_test(NAME header_include_test COMMAND header_include_test)
 
 # Link test (build error if inlines missing)
 add_library(link_test_1 link_test_1.cpp)
@@ -233,10 +267,7 @@ if(CLI11_FORCE_LIBCXX)
     TARGET link_test_1
     APPEND_STRING
     PROPERTY LINK_FLAGS -stdlib=libc++)
-  set_property(
-    TARGET link_test_2
-    APPEND_STRING
-    PROPERTY LINK_FLAGS -stdlib=libc++)
+  target_link_libraries(link_test_1 PUBLIC c++abi)
 endif()
 
 # Add informational printout
@@ -246,7 +277,8 @@ if(CLI11_FORCE_LIBCXX)
   set_property(
     TARGET informational
     APPEND_STRING
-    PROPERTY LINK_FLAGS -stdlib=libc++)
+    PROPERTY LINK_FLAGS "-stdlib=libc++")
+  target_link_libraries(informational PUBLIC c++abi)
 endif()
 
 set_target_properties(informational PROPERTIES FOLDER "Tests/Apps")
@@ -266,18 +298,24 @@ file(WRITE "${PROJECT_BINARY_DIR}/CTestCustom.cmake"
 target_compile_definitions(informational PRIVATE ${boost-optional-def})
 target_compile_definitions(OptionalTest PRIVATE ${boost-optional-def})
 
-if(TARGET Boost::boost)
-  message(STATUS "including boost target")
-  target_link_libraries(informational PRIVATE Boost::boost)
-  target_link_libraries(OptionalTest PRIVATE Boost::boost)
-  target_link_libraries(BoostOptionTypeTest PRIVATE Boost::boost)
+if(TARGET Boost::headers)
+  set(cli11_boost_target Boost::headers)
+elseif(TARGET Boost::boost)
+  set(cli11_boost_target Boost::boost)
+endif()
+
+if(DEFINED cli11_boost_target)
+  message(STATUS "Using Boost target ${cli11_boost_target}")
+  target_link_libraries(informational PRIVATE ${cli11_boost_target})
+  target_link_libraries(OptionalTest PRIVATE ${cli11_boost_target})
+  target_link_libraries(BoostOptionTypeTest PRIVATE ${cli11_boost_target})
   if(CLI11_SINGLE_FILE AND CLI11_SINGLE_FILE_TESTS)
-    target_link_libraries(OptionalTest_Single PRIVATE Boost::boost)
-    target_link_libraries(BoostOptionTypeTest_Single PRIVATE Boost::boost)
+    target_link_libraries(OptionalTest_Single PRIVATE ${cli11_boost_target})
+    target_link_libraries(BoostOptionTypeTest_Single PRIVATE ${cli11_boost_target})
   endif()
-  message(STATUS "Boost libs=${Boost_INCLUDE_DIRS}")
-elseif(BOOST_FOUND)
-  message(STATUS "no boost target")
+  message(STATUS "Boost includes=${Boost_INCLUDE_DIRS}")
+elseif(Boost_FOUND)
+  message(STATUS "Using Boost include directories")
   target_include_directories(informational PRIVATE ${Boost_INCLUDE_DIRS})
   target_include_directories(OptionalTest PRIVATE ${Boost_INCLUDE_DIRS})
   target_include_directories(BoostOptionTypeTest PRIVATE ${Boost_INCLUDE_DIRS})
@@ -285,8 +323,8 @@ elseif(BOOST_FOUND)
     target_include_directories(OptionalTest_Single PRIVATE ${Boost_INCLUDE_DIRS})
     target_include_directories(BoostOptionTypeTest_Single PRIVATE ${Boost_INCLUDE_DIRS})
   endif()
-  message(STATUS "Boost libs=${Boost_INCLUDE_DIRS}")
-else()
+  message(STATUS "Boost includes=${Boost_INCLUDE_DIRS}")
+elseif(CLI11_BOOST)
   message(STATUS "Boost not found, not adding boost tests")
 endif()
 
@@ -370,6 +408,11 @@ if(CLI11_INSTALL_PACKAGE_TESTS)
       "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
       "-DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}"
       "-DCLI11_DIR=${CMAKE_INSTALL_PREFIX}"
+      "-DCLI11_MODULES=${CLI11_MODULES}"
+      "-DCLI11_FORCE_LIBCXX=${CLI11_FORCE_LIBCXX}"
+      "-DCMAKE_LINKER_TYPE=${CMAKE_LINKER_TYPE}"
+      "-DCMAKE_EXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+      "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
       ${package_test_command})
 
     set_property(TEST find-package-module PROPERTY LABELS Packaging)
